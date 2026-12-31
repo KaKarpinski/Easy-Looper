@@ -34,14 +34,26 @@ juce_add_plugin (EasyLooper
     PRODUCT_NAME "Easy Looper"
 )
 
+add_custom_target (LooperBuildInfo
+    COMMAND "${CMAKE_COMMAND}"
+        "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
+        "-DVERSION=${PROJECT_VERSION}"
+        "-DOUTPUT=${CMAKE_BINARY_DIR}/generated/BuildInfo.h"
+        -P "${CMAKE_SOURCE_DIR}/cmake/BuildInfo.cmake"
+    BYPRODUCTS "${CMAKE_BINARY_DIR}/generated/BuildInfo.h"
+    VERBATIM
+)
+
 set (LOOPER_SHARED
+    Source/Shared/BuildInfo.cpp
     Source/Engine/MultiLooper.cpp
     Source/Shared/LooperCore.cpp
     Source/Shared/LooperPanel.cpp
 )
 
 target_sources (EasyLooper PRIVATE Source/Plugin/Processor.cpp ${LOOPER_SHARED})
-target_include_directories (EasyLooper PRIVATE Source/Engine Source/Shared)
+target_include_directories (EasyLooper PRIVATE Source/Engine Source/Shared "${CMAKE_BINARY_DIR}/generated")
+add_dependencies (EasyLooper LooperBuildInfo)
 
 target_compile_definitions (EasyLooper
     PUBLIC
@@ -78,7 +90,8 @@ target_sources (EasyLooperApp
         Source/App/MainComponent.cpp
         ${LOOPER_SHARED}
 )
-target_include_directories (EasyLooperApp PRIVATE Source/Engine Source/Shared)
+target_include_directories (EasyLooperApp PRIVATE Source/Engine Source/Shared "${CMAKE_BINARY_DIR}/generated")
+add_dependencies (EasyLooperApp LooperBuildInfo)
 
 target_compile_definitions (EasyLooperApp
     PRIVATE

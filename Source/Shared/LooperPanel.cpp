@@ -1,5 +1,7 @@
 #include "LooperPanel.h"
 
+const char* looperBuildInfo(); // BuildInfo.cpp
+
 namespace
 {
     using State = MultiLooper::State;
@@ -138,7 +140,7 @@ LooperPanel::LooperPanel (LooperCore& core, Options options)
     };
 
     for (auto* c : std::initializer_list<juce::Component*> { &click_, &monitor_, &clearAll_, &audioLabel_, &midiLabel_,
-                                                              &save_, &open_, &showSaved_, &messageLabel_ })
+                                                              &save_, &open_, &showSaved_, &messageLabel_, &versionLabel_ })
         addAndMakeVisible (c);
     if (! options_.hosted)
     {
@@ -146,6 +148,10 @@ LooperPanel::LooperPanel (LooperCore& core, Options options)
         addAndMakeVisible (stereo_);
     }
 
+    versionLabel_.setText (looperBuildInfo(), juce::dontSendNotification);
+    versionLabel_.setFont (juce::FontOptions (12.0f));
+    versionLabel_.setColour (juce::Label::textColourId, juce::Colour (0xff98a2b3));
+    versionLabel_.setJustificationType (juce::Justification::centredRight);
     setSize (820, 600);
     setWantsKeyboardFocus (true);
     refresh();
@@ -311,7 +317,9 @@ void LooperPanel::resized()
 
     area.removeFromTop (16);
     auto bottom = area.removeFromBottom (48);
-    audioLabel_.setBounds (bottom.removeFromTop (24));
+    auto audioRow = bottom.removeFromTop (24);
+    versionLabel_.setBounds (audioRow.removeFromRight (260));
+    audioLabel_.setBounds (audioRow);
     midiLabel_.setBounds (bottom);
     meterArea_ = area.removeFromBottom (18).withHeight (8);
 

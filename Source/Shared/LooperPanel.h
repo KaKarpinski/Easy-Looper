@@ -51,7 +51,7 @@ private:
 
     juce::ComboBox mode_, beats_;
     juce::Slider bpm_, clickLevel_, loopLevel_, latency_;
-    juce::Label bpmLabel_, clickLabel_, loopLabel_, latencyLabel_, audioLabel_, midiLabel_, messageLabel_;
+    juce::Label bpmLabel_, clickLabel_, loopLabel_, latencyLabel_, audioLabel_, midiLabel_, messageLabel_, versionLabel_;
     juce::ToggleButton click_ { "Metronom (M)" }, monitor_ { juce::String::fromUTF8 ("Odsłuch wejścia") },
                        stereo_ { juce::String::fromUTF8 ("Wejście stereo") };
     juce::TextButton clearAll_ { juce::String::fromUTF8 ("Wyczyść wszystko") }, audio_ { "Ustawienia audio" },
