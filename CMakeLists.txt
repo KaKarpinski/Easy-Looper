@@ -77,3 +77,37 @@ target_compile_features (EasyLooperTests PRIVATE cxx_std_20)
 
 enable_testing()
 add_test (NAME EasyLooperTests COMMAND EasyLooperTests)
+
+# Samodzielna aplikacja: 4 kanały, metronom, MIDI bezpośrednio z CoreMIDI.
+juce_add_gui_app (EasyLooperApp
+    COMPANY_NAME "Kamil Karpinski"
+    BUNDLE_ID "com.kamikarpinski.easylooper.app"
+    PRODUCT_NAME "Easy Looper"
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "Easy Looper nagrywa instrument z wybranego wejścia audio."
+)
+
+target_sources (EasyLooperApp
+    PRIVATE
+        Source/App/Main.cpp
+        Source/App/MainComponent.cpp
+        Source/App/MultiLooper.cpp
+)
+
+target_compile_definitions (EasyLooperApp
+    PRIVATE
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:EasyLooperApp,JUCE_VERSION>"
+)
+
+target_link_libraries (EasyLooperApp
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags
+)
+
+add_executable (MultiLooperTests Tests/MultiLooperTests.cpp Source/App/MultiLooper.cpp)
+target_include_directories (MultiLooperTests PRIVATE Source/App)
+add_test (NAME MultiLooperTests COMMAND MultiLooperTests)

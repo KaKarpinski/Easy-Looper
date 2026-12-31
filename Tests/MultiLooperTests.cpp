@@ -1,0 +1,198 @@
+#include "MultiLooper.h"
+#include "PadMapper.h"
+
+#include <cmath>
+#include <functional>
+#include <iostream>
+
+namespace
+{
+    int failures = 0;
+
+    void expect (bool ok, const char* name)
+    {
+        std::cout << (ok ? "PASS: " : "FAIL: ") << name << '\n';
+        failures += ok ? 0 : 1;
+    }
+
+    using S = MultiLooper::State;
+    using Signal = std::function<float (long)>;
+
+    struct Rig
+    {
+        MultiLooper looper;
+        long t = 0;
+        std::vector<float> out;
+
+        // 1000 Hz, 120 BPM, 4/4: uderzenie = 500 próbek, takt = 2000.
+        explicit Rig (bool freeMode = false, double maxSeconds = 20.0)
+        {
+            looper.settings.bpm = 120.0;
+            looper.settings.clickOn = false;
+            looper.settings.clickLevel = 0.0f;
+            looper.settings.freeMode = freeMode;
+            looper.prepare (1000.0, maxSeconds);
+        }
+
+        void runTo (long target, const Signal& in = [] (long) { return 0.0f; })
+        {
+            while (t < target)
+            {
+                const float x = in (t);
+                float y = 0.0f;
+                looper.process (&x, &y, 1);
+                out.push_back (y);
+                ++t;
+            }
+        }
+
+        void press (int track) { looper.press (track); }
+        S state (int track) { return looper.getState (track); }
+    };
+}
+
+int main()
+{
+    {
+        Rig r;
+        r.press (0);
+        r.runTo (1000);
+        expect (r.state (0) == S::Armed, "count-in: A waits for the bar");
+        r.runTo (2001);
+        expect (r.state (0) == S::Recording, "recording starts on the bar");
+        r.runTo (5800);
+        r.press (0); // 200 próbek za wcześnie
+        r.runTo (5900);
+        expect (r.state (0) == S::Closing, "early stop waits for the bar");
+        r.runTo (6001);
+        expect (r.state (0) == S::Playing && r.looper.getLength (0) == 4000, "early stop gives exactly 2 bars");
+    }
+    {
+        Rig r;
+        const Signal ramp = [] (long t) { return (float) (t % 777) / 1000.0f; };
+        r.press (0);
+        r.runTo (4300, ramp);
+        r.press (0); // 300 próbek za późno
+        r.runTo (9000, ramp);
+        expect (r.looper.getLength (0) == 2000, "late stop gives exactly 1 bar");
+        bool same = true;
+        for (long t = 4310; t < 5995; ++t)
+            same = same && std::fabs (r.out[(size_t) t] - ramp (t - 2000)) < 1.0e-6f;
+        expect (same, "loop plays back in phase after a late stop");
+        bool periodic = true;
+        for (long t = 6000; t < 7000; ++t)
+            periodic = periodic && std::fabs (r.out[(size_t) t] - r.out[(size_t) t + 2000]) < 1.0e-6f;
+        expect (periodic, "loop repeats every bar");
+
+        r.press (1); // 9000: środek taktu, start na 10000
+        r.runTo (9999, ramp);
+        expect (r.state (1) == S::Armed, "B waits for the next bar");
+        r.runTo (13900, ramp);
+        r.press (1);
+        r.runTo (14100, ramp);
+        expect (r.looper.getLength (1) == 4000 && r.state (1) == S::Playing, "B is a multiple of the bar");
+        r.runTo (16100, ramp);
+        r.press (2); // 100 próbek po takcie: start wstecz
+        r.runTo (17900, ramp);
+        r.press (2);
+        r.runTo (18500, ramp);
+        r.press (0);
+        r.press (1);
+        r.runTo (19000, ramp);
+        expect (std::fabs (r.out[18900] - ramp (16900)) < 1.0e-6f, "late start keeps audio from the bar line");
+        r.runTo (20100, ramp);
+        expect (std::fabs (r.out[20050] - ramp (16050)) < 1.0e-6f, "audio before the late press is recovered");
+    }
+    {
+        // Muzyk gra równo z tym, co słyszy; wejście dociera 30 próbek później.
+        Rig r;
+        r.looper.settings.latencySamples = 30;
+        const Signal hit = [] (long t) { return t == 2500 + 30 ? 1.0f : 0.0f; };
+        r.press (0);
+        r.runTo (3900, hit);
+        r.press (0);
+        r.runTo (6000, hit);
+        expect (r.out[4500] == 1.0f && r.out[4530] == 0.0f, "latency is compensated");
+    }
+    {
+        Rig r (true);
+        r.runTo (100);
+        r.press (0);
+        r.runTo (1333);
+        r.press (0);
+        r.runTo (1400);
+        expect (r.state (0) == S::Playing && r.looper.getLength (0) == 1233, "free: A sets the length");
+        r.runTo (2000);
+        r.press (1);
+        r.runTo (2570);
+        expect (r.state (1) == S::Recording, "free: B starts with A's loop");
+        r.runTo (5000);
+        r.press (1);
+        r.runTo (5100);
+        expect (r.looper.getLength (1) == 2466, "free: B is a multiple of A");
+    }
+    {
+        Rig r (true);
+        r.press (0);
+        r.runTo (1000);
+        r.press (1);
+        r.runTo (1001);
+        expect (r.state (0) == S::Playing && r.state (1) == S::Recording, "free: B closes A and records");
+    }
+    {
+        Rig r;
+        r.press (0);
+        r.runTo (3900);
+        r.press (0);
+        r.runTo (5000);
+        r.press (0);
+        r.runTo (5500);
+        expect (r.state (0) == S::Stopped, "third press stops");
+        r.press (0);
+        r.runTo (6000);
+        expect (r.state (0) == S::Playing, "fourth press plays");
+        r.press (0);
+        r.runTo (6200);
+        r.press (0);
+        r.runTo (6201);
+        expect (r.state (0) == S::Empty && ! r.looper.isRunning(), "double tap clears and stops the clock");
+    }
+    {
+        Rig r (false, 5.0);
+        r.press (0);
+        r.runTo (7000);
+        expect (r.state (0) == S::Playing && r.looper.getLength (0) == 4000, "full buffer closes on a whole bar");
+    }
+    {
+        Rig r;
+        const Signal sine = [] (long t) { return 0.5f * std::sin ((float) t * 0.0123f); };
+        r.press (0);
+        r.runTo (3900, sine);
+        r.press (0);
+        r.runTo (12000, sine);
+        float jump = 0.0f;
+        for (size_t t = 5000; t < 11999; ++t)
+            jump = std::max (jump, std::fabs (r.out[t + 1] - r.out[t]));
+        expect (jump < 0.25f, "loop seam is smoothed");
+    }
+    {
+        // Zapis z prawdziwego pedału: A w parach, B–D pojedynczo.
+        PadMapper m;
+        int a = 0, others = 0;
+        for (double ms : { 97290.2, 97573.7, 107369.8, 110145.3, 111853.2, 112004.3, 112400.8, 112528.1,
+                           112979.2, 113114.4, 113548.5, 113668.2, 114136.4, 114254.0 })
+            a += m.process (0xB0, 1, 1, ms).has_value() ? 1 : 0;
+        for (int v : { 2, 3, 4 })
+            others += m.process (0xB0, 1, v, 1000.0 * v) == std::optional<int> (v - 1) ? 1 : 0;
+        expect (a == 7, "recorded pedal log: 14 A messages are 7 presses");
+        expect (others == 3, "recorded pedal log: B, C, D fire once each");
+        expect (m.process (0xB0, 21, 127, 0) == std::optional<int> (1), "factory mode press");
+        expect (! m.process (0xB0, 21, 0, 0), "factory mode release is ignored");
+        m.learn (2);
+        expect (! m.process (0x90, 60, 90, 0), "learn consumes the press");
+        expect (m.process (0x90, 60, 50, 0) == std::optional<int> (2), "learned note works at any velocity");
+    }
+
+    std::cout << (failures == 0 ? "All tests passed\n" : "SOME TESTS FAILED\n");
+    return failures == 0 ? 0 : 1;
+}

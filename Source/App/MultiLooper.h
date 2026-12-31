@@ -1,0 +1,98 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <vector>
+
+// Cztery niezależne kanały (mono) na wspólnym zegarze.
+// Tryb Click: jednostką jest takt metronomu. Tryb Free: jednostką jest długość pierwszego loopa.
+class MultiLooper
+{
+public:
+    static constexpr int kNumTracks = 4;
+
+    enum class State : int { Empty, Armed, Recording, Closing, Playing, Stopped };
+
+    struct Settings
+    {
+        std::atomic<bool> freeMode { false };
+        std::atomic<double> bpm { 100.0 };
+        std::atomic<int> beatsPerBar { 4 };
+        std::atomic<bool> clickOn { true };
+        std::atomic<float> clickLevel { 0.4f };
+        std::atomic<float> loopLevel { 1.0f };
+        std::atomic<bool> monitor { false };
+        std::atomic<int> latencySamples { 0 }; // wejście + wyjście
+    };
+
+    Settings settings;
+
+    void prepare (double sampleRate, double maxSeconds = 60.0);
+    void process (const float* input, float* output, int numSamples) noexcept;
+
+    // Można wołać z dowolnego wątku.
+    void press (int track) noexcept;
+    void clear (int track) noexcept;
+    void clearAll() noexcept { clearAll_.store (true); }
+
+    State getState (int track) const noexcept { return tracks_[(size_t) track].state.load(); }
+    float getProgress (int track) const noexcept { return tracks_[(size_t) track].progress.load(); }
+    int getLength (int track) const noexcept { return tracks_[(size_t) track].length.load(); }
+    double getUnits (int track) const noexcept;
+    bool isRunning() const noexcept { return running_.load(); }
+    int getBeat() const noexcept { return beat_.load(); } // 0 = stoi, inaczej 1..n
+    double getSampleRate() const noexcept { return sampleRate_; }
+
+private:
+    using Pos = std::int64_t;
+    static constexpr int kRing = 1 << 19;
+
+    struct Track
+    {
+        std::vector<float> data;
+        std::atomic<State> state { State::Empty };
+        std::atomic<float> progress { 0.0f };
+        std::atomic<int> length { 0 };
+        std::atomic<int> presses { 0 };
+        std::atomic<bool> clearRequest { false };
+
+        Pos start = 0;        // faza odtwarzania
+        Pos captureStart = 0; // skąd z wejścia pochodzi próbka 0
+        Pos end = -1;         // zaplanowany koniec nagrania
+        Pos lastPress = -1;
+        int written = 0;
+        bool blended = false;
+        float gain = 0.0f;
+    };
+
+    void handlePress (int index) noexcept;
+    void startTrack (Track&, Pos start, Pos captureOffset) noexcept;
+    void finishTrack (Track&) noexcept;
+    void clearTrack (Track&) noexcept;
+    void stopIfAllEmpty() noexcept;
+    bool anyAudible() const noexcept;
+    Pos quantise (Pos position, Pos grace) const noexcept;
+    void capture (Track&) noexcept;
+    float metronome() noexcept;
+
+    double sampleRate_ = 48000.0;
+    int maxLength_ = 0;
+    int fade_ = 0;
+    std::array<Track, kNumTracks> tracks_;
+    std::vector<float> ring_;
+
+    Pos now_ = 0;
+    Pos origin_ = 0;
+    std::atomic<Pos> unit_ { 0 };
+    bool free_ = false;
+    int beats_ = 4;
+    std::atomic<bool> running_ { false };
+    std::atomic<bool> clearAll_ { false };
+    std::atomic<int> beat_ { 0 };
+
+    int clickAge_ = 1 << 30;
+    bool clickAccent_ = false;
+    Pos lastBeat_ = -1000000;
+};

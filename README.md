@@ -4,6 +4,27 @@ Prosty live looper AU/VST3 na macOS (JUCE), pod gitarę w FL Studio i kontroler 
 
 MVP: Record, Play/Stop, Overdub, Undo, Clear, MIDI Learn. Bez syncu do BPM.
 
+## Samodzielna aplikacja (zalecana)
+
+4 kanały A–D, metronom i MIDI prosto z pedału, bez FL Studio.
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target EasyLooperApp MultiLooperTests -j 6
+./build/MultiLooperTests
+open "build/EasyLooperApp_artefacts/Release/Easy Looper.app"
+```
+
+- Klik na pusty kanał: nagrywanie. Drugi klik: granie. Kolejne: stop/start. Szybki dwuklik: wyczyszczenie.
+- **Do metronomu**: pierwszy klik daje takt odliczania; start i koniec nagrania są wyrównane do taktu.
+- **Free**: pierwszy loop wyznacza długość, następne są jej wielokrotnością.
+- Tempo, metrum i tryb można zmienić, gdy wszystkie kanały są puste.
+- Loop ma maksymalnie 60 s. Loopy nie są zapisywane na dysk; ustawienia tak.
+- Pedał: domyślnie CC 1 o wartościach 1–4 oraz CC 20–23 (tryb "Manufacturer Control"). Przycisk "MIDI: …" pod kanałem uczy innego komunikatu.
+- "Pomiń puszczenie": dla pedału, który wysyła ten sam komunikat przy naciśnięciu i puszczeniu.
+
+Reszta tego pliku opisuje starszy plugin z jednym loopem.
+
 ## Co musisz mieć na Macu
 
 1. **Narzędzia kompilacji Apple** — Command Line Tools wystarczą (`clang` jest OK). Pełne Xcode z App Store też działa.
