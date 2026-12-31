@@ -6,10 +6,11 @@ set (CMAKE_CXX_STANDARD 20)
 set (CMAKE_CXX_STANDARD_REQUIRED ON)
 set (CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version" FORCE)
 
+include (FetchContent)
+
 if (EXISTS "${CMAKE_SOURCE_DIR}/JUCE/CMakeLists.txt")
     add_subdirectory (JUCE)
 else()
-    include (FetchContent)
     FetchContent_Declare (
         juce
         GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
@@ -18,6 +19,29 @@ else()
     )
     FetchContent_MakeAvailable (juce)
 endif()
+
+# Rozciąganie loopów przy zmianie tempa (MIT). Same nagłówki, więc ich CMake pomijamy.
+FetchContent_Declare (
+    signalsmith_linear
+    GIT_REPOSITORY https://github.com/Signalsmith-Audio/linear.git
+    GIT_TAG 0.6.4
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR none
+)
+FetchContent_Declare (
+    signalsmith_stretch
+    GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
+    GIT_TAG 1.4.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR none
+)
+FetchContent_MakeAvailable (signalsmith_linear signalsmith_stretch)
+
+add_library (LooperEngine STATIC Source/Engine/MultiLooper.cpp Source/Engine/LoopRender.cpp)
+set_target_properties (LooperEngine PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories (LooperEngine PUBLIC Source/Engine)
+target_include_directories (LooperEngine SYSTEM PRIVATE
+    "${signalsmith_stretch_SOURCE_DIR}" "${signalsmith_linear_SOURCE_DIR}/include")
 
 juce_add_plugin (EasyLooper
     COMPANY_NAME "Kamil Karpinski"
@@ -46,13 +70,12 @@ add_custom_target (LooperBuildInfo
 
 set (LOOPER_SHARED
     Source/Shared/BuildInfo.cpp
-    Source/Engine/MultiLooper.cpp
     Source/Shared/LooperCore.cpp
     Source/Shared/LooperPanel.cpp
 )
 
 target_sources (EasyLooper PRIVATE Source/Plugin/Processor.cpp ${LOOPER_SHARED})
-target_include_directories (EasyLooper PRIVATE Source/Engine Source/Shared "${CMAKE_BINARY_DIR}/generated")
+target_include_directories (EasyLooper PRIVATE Source/Shared "${CMAKE_BINARY_DIR}/generated")
 add_dependencies (EasyLooper LooperBuildInfo)
 
 target_compile_definitions (EasyLooper
@@ -64,6 +87,7 @@ target_compile_definitions (EasyLooper
 
 target_link_libraries (EasyLooper
     PRIVATE
+        LooperEngine
         juce::juce_audio_utils
         juce::juce_audio_processors
         juce::juce_gui_basics
@@ -90,7 +114,7 @@ target_sources (EasyLooperApp
         Source/App/MainComponent.cpp
         ${LOOPER_SHARED}
 )
-target_include_directories (EasyLooperApp PRIVATE Source/Engine Source/Shared "${CMAKE_BINARY_DIR}/generated")
+target_include_directories (EasyLooperApp PRIVATE Source/Shared "${CMAKE_BINARY_DIR}/generated")
 add_dependencies (EasyLooperApp LooperBuildInfo)
 
 target_compile_definitions (EasyLooperApp
@@ -102,11 +126,12 @@ target_compile_definitions (EasyLooperApp
 
 target_link_libraries (EasyLooperApp
     PRIVATE
+        LooperEngine
         juce::juce_audio_utils
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
 )
 
-add_executable (MultiLooperTests Tests/MultiLooperTests.cpp Source/Engine/MultiLooper.cpp)
-target_include_directories (MultiLooperTests PRIVATE Source/Engine)
+add_executable (MultiLooperTests Tests/MultiLooperTests.cpp)
+target_link_libraries (MultiLooperTests PRIVATE LooperEngine)
 add_test (NAME MultiLooperTests COMMAND MultiLooperTests)

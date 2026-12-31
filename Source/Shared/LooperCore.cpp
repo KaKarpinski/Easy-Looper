@@ -148,6 +148,72 @@ juce::File LooperCore::sessionsFolder()
     return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Easy Looper");
 }
 
+bool LooperCore::changeTempo (double bpm, bool tape)
+{
+    auto change = looper.renderTempo (bpm, tape);
+
+    looper.duck (true);
+    juce::Thread::sleep (50); // kilka bloków audio, żeby loopy zdążyły płynnie ucichnąć
+    bool ok = false;
+    withAudioStopped ([&] { ok = looper.applyTempo (std::move (change)); });
+    looper.duck (false);
+
+    message = ok ? "Tempo: " + juce::String (juce::roundToInt (bpm * 10.0) / 10.0) + " BPM" + (looper.isTempoChanged() ? "" : " (oryginalne nagrania)")
+                 : pl ("Tempo bez zmian: w tym czasie zmieniły się loopy. Spróbuj ponownie.");
+    return ok;
+}
+
+namespace
+{
+    // 32-bit float: głośne nagrania nie są obcinane.
+    bool writeWav (const juce::File& file, const std::vector<Frame>& audio, double sampleRate)
+    {
+        const int length = (int) audio.size();
+        const bool stereo = std::any_of (audio.begin(), audio.end(), [] (const Frame& f) { return std::abs (f.l - f.r) > 0.0f; });
+        juce::AudioBuffer<float> buffer (stereo ? 2 : 1, length);
+        for (int s = 0; s < length; ++s)
+        {
+            buffer.setSample (0, s, audio[(size_t) s].l);
+            if (stereo)
+                buffer.setSample (1, s, audio[(size_t) s].r);
+        }
+
+        auto fileStream = std::make_unique<juce::FileOutputStream> (file);
+        if (! fileStream->openedOk())
+            return false;
+
+        auto* raw = fileStream.get(); // własność przejmuje writer
+        std::unique_ptr<juce::OutputStream> stream = std::move (fileStream);
+        const auto options = juce::AudioFormatWriterOptions()
+                                 .withSampleRate (sampleRate)
+                                 .withNumChannels (buffer.getNumChannels())
+                                 .withBitsPerSample (32)
+                                 .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint);
+        const auto writer = juce::WavAudioFormat().createWriterFor (stream, options);
+        return writer != nullptr && writer->writeFromAudioSampleBuffer (buffer, 0, length)
+            && writer->flush() && raw->getStatus().wasOk();
+    }
+
+    bool readWav (const juce::File& file, std::vector<Frame>& audio, double& sampleRate)
+    {
+        auto stream = file.createInputStream();
+        std::unique_ptr<juce::AudioFormatReader> reader (stream != nullptr ? juce::WavAudioFormat().createReaderFor (stream.release(), true) : nullptr);
+        if (reader == nullptr || reader->sampleRate <= 0.0 || reader->lengthInSamples <= 0
+            || (double) reader->lengthInSamples > MultiLooper::kMaxStretchedSeconds * reader->sampleRate)
+            return false;
+
+        juce::AudioBuffer<float> buffer (2, (int) reader->lengthInSamples);
+        if (! reader->read (&buffer, 0, buffer.getNumSamples(), 0, true, true)) // mono trafia do obu kanałów
+            return false;
+
+        audio.resize ((size_t) buffer.getNumSamples());
+        for (int s = 0; s < buffer.getNumSamples(); ++s)
+            audio[(size_t) s] = { buffer.getSample (0, s), buffer.getSample (1, s) };
+        sampleRate = reader->sampleRate;
+        return true;
+    }
+}
+
 bool LooperCore::saveLoops (const juce::File& parent)
 {
     const auto signature = looper.contentSignature();
@@ -169,41 +235,22 @@ bool LooperCore::saveLoops (const juce::File& parent)
         if (track.audio.empty())
             continue;
 
-        const int length = (int) track.audio.size();
-        const bool stereo = std::any_of (track.audio.begin(), track.audio.end(), [] (const Frame& f) { return std::abs (f.l - f.r) > 0.0f; });
-        juce::AudioBuffer<float> buffer (stereo ? 2 : 1, length);
-        for (int s = 0; s < length; ++s)
-        {
-            buffer.setSample (0, s, track.audio[(size_t) s].l);
-            if (stereo)
-                buffer.setSample (1, s, track.audio[(size_t) s].r);
-        }
-
         ok = folder.createDirectory().wasOk();
         const auto letter = juce::String::charToString ((juce::juce_wchar) ('A' + i));
         const auto file = folder.getChildFile (letter + ".wav");
-        auto fileStream = std::make_unique<juce::FileOutputStream> (file);
-
-        if (ok && (ok = fileStream->openedOk()))
-        {
-            // 32-bit float: głośne nagrania nie są obcinane.
-            auto* raw = fileStream.get(); // własność przejmuje writer
-            std::unique_ptr<juce::OutputStream> stream = std::move (fileStream);
-            const auto options = juce::AudioFormatWriterOptions()
-                                     .withSampleRate (track.sampleRate)
-                                     .withNumChannels (buffer.getNumChannels())
-                                     .withBitsPerSample (32)
-                                     .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint);
-            const auto writer = juce::WavAudioFormat().createWriterFor (stream, options);
-            ok = writer != nullptr && writer->writeFromAudioSampleBuffer (buffer, 0, length)
-              && writer->flush() && raw->getStatus().wasOk();
-        }
+        ok = ok && writeWav (file, track.audio, track.sampleRate);
 
         auto* info = new juce::DynamicObject;
         info->setProperty ("track", letter);
         info->setProperty ("file", file.getFileName());
         info->setProperty ("units", track.units);
         info->setProperty ("playing", track.playing);
+        if (! track.original.empty()) // pozwala po otwarciu wrócić do pierwotnego tempa bez strat
+        {
+            const auto original = folder.getChildFile (letter + "-original.wav");
+            ok = ok && writeWav (original, track.original, track.originalRate);
+            info->setProperty ("original", original.getFileName());
+        }
         list.add (info);
         saved.add (letter);
     }
@@ -221,6 +268,7 @@ bool LooperCore::saveLoops (const juce::File& parent)
     session->setProperty ("bpm", grid.bpm);
     session->setProperty ("beatsPerBar", grid.beats);
     session->setProperty ("beatUnit", grid.beatUnit);
+    session->setProperty ("tape", looper.settings.tape.load());
     session->setProperty ("tracks", list);
     ok = ok && folder.getChildFile ("session.json").replaceWithText (juce::JSON::toString (root));
 
@@ -252,7 +300,6 @@ bool LooperCore::openLoops (const juce::File& folder)
 
     std::array<MultiLooper::ExportedTrack, MultiLooper::kNumTracks> tracks;
     double unitSeconds = freeMode ? 0.0 : 60.0 / bpm * beats * 4.0 / beatUnit;
-    juce::WavAudioFormat wav;
 
     for (const auto& info : *list)
     {
@@ -263,26 +310,22 @@ bool LooperCore::openLoops (const juce::File& folder)
         if (index < 0 || index >= MultiLooper::kNumTracks || units < 1 || name != juce::File::createLegalFileName (name))
             return fail (pl ("Plik session.json jest uszkodzony."));
 
-        auto stream = folder.getChildFile (name).createInputStream();
-        std::unique_ptr<juce::AudioFormatReader> reader (stream != nullptr ? wav.createReaderFor (stream.release(), true) : nullptr);
-        if (reader == nullptr || reader->sampleRate <= 0.0 || reader->lengthInSamples <= 0)
+        auto& track = tracks[(size_t) index];
+        if (! readWav (folder.getChildFile (name), track.audio, track.sampleRate))
             return fail (pl ("Brakuje pliku lub nie da się go odczytać: ") + name);
 
-        const double seconds = (double) reader->lengthInSamples / reader->sampleRate;
+        const double seconds = (double) track.audio.size() / track.sampleRate;
         if (unitSeconds <= 0.0)
             unitSeconds = seconds / units;
-        if (seconds > 61.0 || std::abs (seconds - units * unitSeconds) > 0.01)
+        if (std::abs (seconds - units * unitSeconds) > 0.01)
             return fail (pl ("Długość pliku nie zgadza się z sesją: ") + name);
 
-        juce::AudioBuffer<float> buffer (2, (int) reader->lengthInSamples);
-        if (! reader->read (&buffer, 0, buffer.getNumSamples(), 0, true, true)) // mono trafia do obu kanałów
-            return fail (pl ("Nie da się odczytać pliku: ") + name);
+        // Bez oryginału loop i tak zagra, tylko dalsze zmiany tempa będą liczone z tej wersji.
+        const auto original = info["original"].toString();
+        if (original.isNotEmpty() && original == juce::File::createLegalFileName (original)
+            && ! readWav (folder.getChildFile (original), track.original, track.originalRate))
+            track.original.clear();
 
-        auto& track = tracks[(size_t) index];
-        track.audio.resize ((size_t) buffer.getNumSamples());
-        for (int s = 0; s < buffer.getNumSamples(); ++s)
-            track.audio[(size_t) s] = { buffer.getSample (0, s), buffer.getSample (1, s) };
-        track.sampleRate = reader->sampleRate;
         track.units = units;
         track.playing = info["playing"];
     }
@@ -292,6 +335,7 @@ bool LooperCore::openLoops (const juce::File& folder)
         // Razem z importem: w pluginie process() nadpisuje tempo wartością z DAW.
         auto& settings = looper.settings;
         settings.freeMode = freeMode;
+        settings.tape = (bool) root["tape"];
         if (! freeMode)
         {
             settings.bpm = bpm;

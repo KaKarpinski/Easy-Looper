@@ -9,7 +9,7 @@ xcode-select --install   # narzędzia Apple
 brew install cmake       # CMake 3.22+
 ```
 
-Pierwsze `cmake -B build` pobiera JUCE, więc wymaga internetu. Jeśli zgłosi inną ścieżkę w `CMakeCache.txt`, użyj innego folderu, np. `build2`.
+Pierwsze `cmake -B build` pobiera JUCE i Signalsmith Stretch (MIT), więc wymaga internetu. Jeśli zgłosi inną ścieżkę w `CMakeCache.txt`, użyj innego folderu, np. `build2`.
 
 ## Samodzielna aplikacja
 
@@ -24,12 +24,13 @@ open "build/EasyLooperApp_artefacts/Release/Easy Looper.app"
 
 - Klik na pusty kanał: nagrywanie. Drugi klik: granie. Kolejne: stop/start. Szybki dwuklik: wyczyszczenie.
 - Stop i start wchodzą od następnego okrążenia najdłuższego grającego loopa, więc można przygotować kilka kanałów naraz. Ponowny klik przed końcem okrążenia odwołuje zmianę. Gdy nic nie gra, start jest natychmiastowy.
-- **Zapisz loopy** tworzy w `Muzyka/Easy Looper` folder z datą, a w nim po jednym pliku WAV na kanał i `session.json`. Pliki ułożone od zera i zapętlone brzmią tak jak w looperze. Przycisk jest nieaktywny, dopóki od ostatniego zapisu nic nie nagrano ani nie wyczyszczono.
+- **Zapisz loopy** tworzy w `Muzyka/Easy Looper` folder z datą, a w nim po jednym pliku WAV na kanał i `session.json`. Pliki ułożone od zera i zapętlone brzmią tak jak w looperze. Przycisk jest nieaktywny, dopóki od ostatniego zapisu nic się nie zmieniło. Po zmianie tempa `A.wav` jest w nowym tempie, a `A-original.wav` to pierwotne nagranie.
 - **Otwórz…** wczytuje taki folder: przywraca kanały, tempo, metrum i tryb. Kanały, które grały przy zapisie, ruszają od razu.
 - Klawisz **M** włącza i wyłącza metronom (okno aplikacji musi być aktywne).
 - **Do metronomu**: pierwszy klik daje takt odliczania; start i koniec nagrania są wyrównane do taktu.
 - **Free**: pierwszy loop wyznacza długość, następne są jej wielokrotnością.
-- Tempo, metrum i tryb można zmienić, gdy wszystkie kanały są puste.
+- **Tempo można zmienić także po nagraniu**: przesuń suwak, a po jego puszczeniu wszystkie loopy przeliczą się razem i zostaną równo. Wysokość dźwięku się nie zmienia, chyba że włączysz **Tempo jak taśma** (wolniej = niżej). Każda zmiana jest liczona od oryginalnego nagrania, więc powrót do pierwotnego tempa jest bezstratny. Do ok. 10% różnicy zwykle prawie nie słychać, przy dwukrotnej zmianie słychać wyraźnie. Nie działa w trakcie nagrywania ani w trybie Free.
+- Metrum i tryb można zmienić, gdy wszystkie kanały są puste.
 - Loop ma maksymalnie 60 s. Niezapisane loopy znikają po zamknięciu aplikacji; ustawienia zostają. Zmiana urządzenia audio zachowuje gotowe loopy.
 - Pedał: domyślnie CC 1 o wartościach 1–4 oraz CC 20–23 (tryb "Manufacturer Control"). Przycisk "MIDI: …" pod kanałem uczy innego komunikatu.
 - "Pomiń puszczenie": dla pedału, który wysyła ten sam komunikat przy naciśnięciu i puszczeniu.

@@ -434,6 +434,137 @@ int main()
         expect (jump < 0.25f, "loop seam is smoothed");
     }
     {
+        // Zmiana tempa po nagraniu: 48 kHz, 120 -> 100 -> 60 -> 120 BPM.
+        constexpr double rate = 48000.0, pi2 = 6.283185307179586;
+        const auto level = [] (const std::vector<Frame>& a, double hz) // amplituda składowej hz
+        {
+            double re = 0.0, im = 0.0;
+            for (size_t i = 0; i < a.size(); ++i)
+            {
+                re += a[i].l * std::cos (pi2 * hz * (double) i / rate);
+                im += a[i].l * std::sin (pi2 * hz * (double) i / rate);
+            }
+            return 2.0 * std::sqrt (re * re + im * im) / (double) a.size();
+        };
+        const auto jump = [] (const std::vector<Frame>& a) // największy skok, razem ze szwem
+        {
+            float most = 0.0f;
+            for (size_t i = 0; i < a.size(); ++i)
+                most = std::max (most, std::fabs (a[(i + 1) % a.size()].l - a[i].l));
+            return most;
+        };
+        const auto firstHit = [] (const std::vector<Frame>& a, size_t from)
+        {
+            while (from < a.size() && std::fabs (a[from].l) < 0.15f)
+                ++from;
+            return (double) from / rate;
+        };
+
+        MultiLooper::ExportedTrack tone, hits;
+        tone.sampleRate = hits.sampleRate = rate;
+        tone.playing = hits.playing = true;
+        tone.units = 1;
+        hits.units = 2;
+        tone.audio.resize (96000);
+        hits.audio.resize (192000);
+        for (size_t i = 0; i < tone.audio.size(); ++i)
+            tone.audio[i].l = tone.audio[i].r = 0.5f * (float) std::sin (pi2 * 440.0 * (double) i / rate);
+        for (size_t beat = 0; beat < 8; ++beat) // uderzenia na każdą ćwierćnutę
+            for (size_t i = 0; i < 4800; ++i)
+                hits.audio[beat * 24000 + i].l = 0.8f * (float) (std::sin (pi2 * 900.0 * (double) i / rate) * std::exp (-(double) i / 800.0));
+
+        MultiLooper l;
+        l.settings.bpm = 120.0;
+        l.settings.clickOn = false;
+        l.prepare (rate);
+        l.importTracks ({ tone, hits, {}, {} });
+        std::vector<float> in (512), outL (512), outR (512);
+        const auto run = [&] (int blocks) { while (blocks-- > 0) l.process (in.data(), in.data(), outL.data(), outR.data(), 512); };
+        run (130);
+
+        const float before = l.getProgress (1);
+        const auto signature = l.contentSignature();
+        expect (l.canChangeTempo() && ! l.isTempoChanged() && l.applyTempo (l.renderTempo (100.0, false)), "tempo: 120 -> 100 accepted");
+        run (1);
+        expect (l.getLength (0) == 115200 && l.getLength (1) == 230400 && l.getUnits (1) == 2.0, "tempo: loops stay whole bars");
+        expect (std::fabs (l.getProgress (1) - before) < 0.004f, "tempo: position in the lap is kept");
+        expect (l.contentSignature() != signature && l.isTempoChanged() && l.getGrid().bpm == 100.0, "tempo: change is visible for saving");
+
+        for (double bpm : { 100.0, 60.0, 200.0 })
+        {
+            expect (l.applyTempo (l.renderTempo (bpm, false)), "tempo: change accepted");
+            const auto e = l.exportTracks();
+            const double beat = 60.0 / bpm;
+            std::cout << "  " << bpm << " BPM: 440 Hz = " << level (e[0].audio, 440.0) << ", skok " << jump (e[0].audio) << ", uderzenia";
+            double worst = 0.0;
+            for (int b = 1; b < 8; ++b)
+            {
+                const double at = firstHit (e[1].audio, (size_t) ((b - 0.3) * beat * rate)) - b * beat;
+                std::cout << ' ' << std::round (at * 10000.0) / 10.0;
+                worst = std::max (worst, std::fabs (at));
+            }
+            std::cout << " ms\n";
+            expect (level (e[0].audio, 440.0) > 0.4, "tempo: pitch and level are kept");
+            expect (jump (e[0].audio) < 0.04f, "tempo: seam does not click");
+            expect (worst < 0.02, "tempo: hits stay on the beat");
+        }
+
+        expect (l.applyTempo (l.renderTempo (60.0, true)), "tempo: tape mode");
+        auto e = l.exportTracks();
+        expect (level (e[0].audio, 220.0) > 0.49 && level (e[0].audio, 440.0) < 0.01, "tempo: tape at half speed is an octave down");
+        expect (e[0].original == tone.audio, "tempo: export carries the original");
+
+        MultiLooper other; // zapis i otwarcie na innym urządzeniu
+        other.settings.bpm = 60.0;
+        other.settings.tape = true;
+        other.prepare (44100.0);
+        other.importTracks (e);
+        other.changeSampleRate (rate);
+        expect (other.isTempoChanged() && other.getLength (0) == 192000, "tempo: reopened session keeps the new tempo");
+        expect (other.applyTempo (other.renderTempo (120.0, true)) && other.exportTracks()[0].audio == tone.audio, "tempo: reopened session returns to the original");
+
+        l.changeSampleRate (44100.0);
+        l.changeSampleRate (rate);
+        expect (l.applyTempo (l.renderTempo (120.0, false)) && ! l.isTempoChanged(), "tempo: back to 120");
+        e = l.exportTracks();
+        expect (e[0].audio == tone.audio && e[1].audio == hits.audio, "tempo: going back is lossless");
+
+        auto late = l.renderTempo (90.0, false);
+        l.press (2);
+        run (1);
+        expect (! l.canChangeTempo() && l.renderTempo (90.0, false).unit == 0, "tempo: blocked while recording");
+        expect (! l.applyTempo (std::move (late)) && l.getLength (0) == 96000, "tempo: recording that started meanwhile wins");
+        l.clear (2);
+        run (1);
+        late = l.renderTempo (90.0, false);
+        l.clear (0);
+        run (1);
+        expect (l.applyTempo (std::move (late)) && l.getState (0) == S::Empty && l.getLength (1) == 256000, "tempo: channel cleared meanwhile stays cleared");
+
+        l.duck (true);
+        run (3);
+        expect (*std::max_element (outL.begin(), outL.end()) == 0.0f, "tempo: ducking silences the output");
+        l.duck (false);
+    }
+    {
+        // Po zmianie tempa nowy kanał nagrywa się w nowym tempie i później skaluje razem z resztą.
+        Rig r;
+        r.press (0);
+        r.runTo (3900);
+        r.press (0);
+        r.runTo (4300);
+        expect (r.looper.applyTempo (r.looper.renderTempo (60.0, true)), "tempo: Rig change");
+        r.runTo (4400);
+        r.press (1);
+        r.runTo (14000);
+        r.press (1);
+        r.runTo (16500);
+        expect (r.looper.getLength (0) == 4000 && r.looper.getLength (1) % 4000 == 0 && r.state (1) == S::Playing, "tempo: new channel uses the new bar");
+        const int length = r.looper.getLength (1);
+        expect (r.looper.applyTempo (r.looper.renderTempo (120.0, true)) && r.looper.getLength (0) == 2000 && r.looper.getLength (1) == length / 2,
+                "tempo: channels recorded at different tempos scale together");
+    }
+    {
         // Zapis z prawdziwego pedału: A w parach, B–D pojedynczo.
         PadMapper m;
         int a = 0, others = 0;

@@ -1,59 +1,7 @@
 #include "MultiLooper.h"
 
 #include <cmath>
-
-namespace
-{
-    // Interpolacja sinc z oknem Hanna. Loop jest kołowy, więc szew pozostaje ciągły.
-    std::vector<Frame> resampleLoop (const std::vector<Frame>& in, int outLength)
-    {
-        constexpr int crossings = 16, steps = 512;
-        constexpr double pi = 3.14159265358979323846;
-
-        static const std::vector<float> table = []
-        {
-            std::vector<float> t ((size_t) (crossings * steps + 2), 0.0f);
-            for (int i = 0; i < crossings * steps; ++i)
-            {
-                const double x = (double) i / steps;
-                const double sinc = i == 0 ? 1.0 : std::sin (pi * x) / (pi * x);
-                t[(size_t) i] = (float) (sinc * (0.5 + 0.5 * std::cos (pi * x / crossings)));
-            }
-            return t;
-        }();
-
-        const auto n = (std::int64_t) in.size();
-        const double step = (double) n / outLength;
-        const double cutoff = std::min (1.0, 1.0 / step);
-        const double reach = crossings / cutoff;
-        std::vector<Frame> out ((size_t) outLength);
-
-        for (int i = 0; i < outLength; ++i)
-        {
-            const double centre = i * step;
-            const auto last = (std::int64_t) std::floor (centre + reach);
-            double left = 0.0, right = 0.0, weights = 0.0;
-
-            for (auto k = (std::int64_t) std::ceil (centre - reach); k <= last; ++k)
-            {
-                const double x = std::fabs ((double) k - centre) * cutoff * steps;
-                const auto index = (size_t) x;
-                if (index >= (size_t) (crossings * steps))
-                    continue;
-                const double fraction = x - (double) index;
-                const double w = table[index] + fraction * (table[index + 1] - table[index]);
-                const auto& frame = in[(size_t) (((k % n) + n) % n)];
-                left += w * frame.l;
-                right += w * frame.r;
-                weights += w;
-            }
-
-            out[(size_t) i] = { (float) (left / weights), (float) (right / weights) };
-        }
-
-        return out;
-    }
-}
+#include <future>
 
 void MultiLooper::prepare (double sampleRate, double maxSeconds)
 {
@@ -90,22 +38,13 @@ void MultiLooper::changeSampleRate (double newRate)
     const double oldRate = sampleRate_;
     const double ratio = newRate / oldRate;
     const Pos oldUnit = unit_.load();
-    const Pos oldOrigin = origin_;
     const Pos newUnit = std::max<Pos> (1, std::llround ((double) oldUnit * ratio));
 
     sampleRate_ = newRate;
     maxLength_ = (int) (newRate * maxSeconds_);
     fade_ = (int) (newRate * 0.005);
     std::fill (ring_.begin(), ring_.end(), Frame());
-    origin_ = now_ - std::llround ((double) (now_ - oldOrigin) * ratio);
     lastBeat_ = -1000000;
-
-    // Starty i długości są wielokrotnościami jednostki, więc przeliczamy je w jednostkach:
-    // kanały zostają idealnie zsynchronizowane mimo zaokrągleń.
-    const auto units = [oldUnit] (Pos samples)
-    {
-        return std::llround ((double) samples / (double) std::max<Pos> (1, oldUnit));
-    };
 
     for (auto& t : tracks_)
     {
@@ -122,32 +61,137 @@ void MultiLooper::changeSampleRate (double newRate)
 
         const int oldLength = t.length.load();
 
-        if (t.sourceRate <= 0.0)
-        {
-            if (t.written < oldLength)
-                std::fill (t.data.begin() + t.written, t.data.begin() + oldLength, Frame());
-            t.source.assign (t.data.begin(), t.data.begin() + oldLength);
-            t.sourceRate = oldRate;
-        }
+        if (t.written < oldLength)
+            std::fill (t.data.begin() + t.written, t.data.begin() + oldLength, Frame());
+        keepSource (t, oldRate);
 
-        const int newLength = (int) (units (oldLength) * newUnit);
-        const bool original = std::fabs (newRate - t.sourceRate) < 0.5 && newLength == (int) t.source.size();
-        auto converted = original ? t.source : resampleLoop (t.source, newLength);
-        converted.resize ((size_t) (std::max (maxLength_, newLength) + fade_));
-        t.data = std::move (converted);
-
-        t.length.store (newLength);
-        t.start = origin_ + units (t.start - oldOrigin) * newUnit;
-        t.switchAt = origin_ + units (t.switchAt - oldOrigin) * newUnit;
-        t.written = newLength;
-        t.blended = true;
-        t.ready.store (true);
+        const int newLength = (int) (std::llround ((double) oldLength / (double) oldUnit) * newUnit);
+        setData (t, renderLoop (t.source, t.sourceRate, newLength, newRate, settings.tape), newLength);
     }
 
-    if (oldUnit > 0)
-        unit_.store (newUnit);
-
+    moveToUnit (newUnit);
     stopIfAllEmpty();
+}
+
+void MultiLooper::keepSource (Track& t, double rate)
+{
+    if (t.sourceRate > 0.0)
+        return;
+
+    t.source.assign (t.data.begin(), t.data.begin() + t.length.load());
+    t.sourceRate = rate;
+}
+
+void MultiLooper::setData (Track& t, std::vector<Frame> data, int length)
+{
+    data.resize ((size_t) (std::max (maxLength_, length) + fade_));
+    t.data = std::move (data);
+    t.length.store (length);
+    t.written = length;
+    t.blended = true;
+    t.ready.store (true);
+}
+
+// Zachowuje miejsce w takcie. Starty są wielokrotnościami jednostki, więc przeliczamy je w jednostkach:
+// kanały zostają idealnie zsynchronizowane mimo zaokrągleń.
+void MultiLooper::moveToUnit (Pos newUnit) noexcept
+{
+    const Pos oldUnit = unit_.load(), oldOrigin = origin_;
+    if (oldUnit <= 0)
+        return;
+
+    const auto units = [&] (Pos position) { return std::llround ((double) (position - oldOrigin) / (double) oldUnit); };
+    origin_ = now_ - std::llround ((double) (now_ - oldOrigin) * (double) newUnit / (double) oldUnit);
+    for (auto& t : tracks_)
+    {
+        t.start = origin_ + units (t.start) * newUnit;
+        t.switchAt = origin_ + units (t.switchAt) * newUnit;
+    }
+    unit_.store (newUnit);
+}
+
+bool MultiLooper::canChangeTempo() const noexcept
+{
+    return ! free_.load() && unit_.load() > 0 && hasFinishedLoop()
+        && std::all_of (tracks_.begin(), tracks_.end(),
+                        [] (const Track& t) { return t.ready.load() || t.state.load() == State::Empty; });
+}
+
+bool MultiLooper::isTempoChanged() const noexcept
+{
+    return std::any_of (tracks_.begin(), tracks_.end(), [this] (const Track& t)
+    {
+        return t.ready.load() && t.sourceRate > 0.0 && isStretched (t.source.size(), t.sourceRate, t.length.load(), sampleRate_);
+    });
+}
+
+MultiLooper::TempoChange MultiLooper::renderTempo (double bpm, bool tape) const
+{
+    TempoChange change;
+    change.bpm = std::clamp (bpm, 20.0, 500.0);
+    change.tape = tape;
+    change.sampleRate = sampleRate_;
+    if (! canChangeTempo())
+        return change;
+
+    const Pos oldUnit = unit_.load();
+    change.unit = std::max<Pos> (1, std::llround (sampleRate_ * 60.0 / change.bpm * beats_ * 4.0 / gridBeatUnit_));
+
+    std::array<std::future<std::vector<Frame>>, kNumTracks> jobs;
+    for (size_t i = 0; i < tracks_.size(); ++i)
+    {
+        const auto& t = tracks_[i];
+        change.signature[i] = t.generation.load();
+        if (! t.ready.load())
+            continue;
+
+        const int length = t.length.load();
+        const bool useSource = t.sourceRate > 0.0;
+        const double rate = useSource ? t.sourceRate : sampleRate_;
+        auto source = useSource ? t.source : std::vector<Frame> (t.data.begin(), t.data.begin() + length);
+        const int newLength = (int) (std::llround ((double) length / (double) oldUnit) * change.unit);
+
+        if (newLength > 0 && ! source.empty())
+            jobs[i] = std::async (std::launch::async, [source = std::move (source), rate, newLength, tape, target = sampleRate_]
+            {
+                return renderLoop (source, rate, newLength, target, tape);
+            });
+    }
+
+    for (size_t i = 0; i < jobs.size(); ++i)
+        if (jobs[i].valid())
+            change.audio[i] = jobs[i].get();
+
+    return change;
+}
+
+bool MultiLooper::applyTempo (TempoChange change)
+{
+    if (change.unit <= 0 || std::fabs (change.sampleRate - sampleRate_) > 0.5 || ! canChangeTempo())
+        return false;
+
+    // Kanał wyczyszczony w trakcie liczenia nie przeszkadza, ale nagrany od nowa już tak.
+    for (size_t i = 0; i < tracks_.size(); ++i)
+        if (tracks_[i].ready.load() && (change.audio[i].empty() || tracks_[i].generation.load() != change.signature[i]))
+            return false;
+
+    for (size_t i = 0; i < tracks_.size(); ++i)
+    {
+        auto& t = tracks_[i];
+        if (! t.ready.load())
+            continue;
+
+        keepSource (t, sampleRate_);
+        const int length = (int) change.audio[i].size();
+        setData (t, std::move (change.audio[i]), length);
+        t.generation.fetch_add (1);
+    }
+
+    moveToUnit (change.unit);
+    gridBpm_.store (change.bpm);
+    settings.bpm.store (change.bpm);
+    settings.tape.store (change.tape);
+    return true;
 }
 
 void MultiLooper::press (int track) noexcept
@@ -201,12 +245,18 @@ std::array<MultiLooper::ExportedTrack, MultiLooper::kNumTracks> MultiLooper::exp
         ExportedTrack e;
         const int length = t.length.load();
         const auto state = t.state.load();
-        const bool useSource = t.sourceRate > 0.0;
+        const bool stretched = t.sourceRate > 0.0 && isStretched (t.source.size(), t.sourceRate, length, sampleRate_);
+        const bool useSource = t.sourceRate > 0.0 && ! stretched;
         const auto& from = useSource ? t.source : t.data;
         e.sampleRate = useSource ? t.sourceRate : sampleRate_;
         e.units = (int) std::llround ((double) length / (double) unit);
         e.playing = state == State::Playing || state == State::Stopping || t.held.load();
         e.audio.assign (from.begin(), useSource ? from.end() : from.begin() + length);
+        if (stretched)
+        {
+            e.original = t.source;
+            e.originalRate = t.sourceRate;
+        }
         starts[i] = t.startUnits.load();
 
         // Kanał wyczyszczony w trakcie kopiowania: kopia może być niespójna.
@@ -226,8 +276,11 @@ std::array<MultiLooper::ExportedTrack, MultiLooper::kNumTracks> MultiLooper::exp
             continue;
 
         const int shift = (((starts[(size_t) longest] - starts[i]) % e.units) + e.units) % e.units;
-        const auto samples = std::llround ((double) e.audio.size() * shift / e.units);
-        std::rotate (e.audio.begin(), e.audio.begin() + samples, e.audio.end());
+        for (auto* audio : { &e.audio, &e.original })
+        {
+            const auto samples = std::llround ((double) audio->size() * shift / e.units);
+            std::rotate (audio->begin(), audio->begin() + samples, audio->end());
+        }
     }
 
     return result;
@@ -266,19 +319,16 @@ void MultiLooper::importTracks (const std::array<ExportedTrack, kNumTracks>& imp
         const int length = (int) (e.units * unit_.load());
         const bool exact = length == (int) e.audio.size() && std::fabs (e.sampleRate - sampleRate_) < 0.5;
 
-        auto data = exact ? e.audio : resampleLoop (e.audio, length);
-        data.resize ((size_t) (std::max (maxLength_, length) + fade_));
-        t.data = std::move (data);
-        if (! exact)
-            t.source = e.audio;
-        t.sourceRate = exact ? 0.0 : e.sampleRate;
+        const bool hasOriginal = ! e.original.empty() && e.originalRate > 0.0;
+        if (hasOriginal || ! exact)
+        {
+            t.source = hasOriginal ? e.original : e.audio;
+            t.sourceRate = hasOriginal ? e.originalRate : e.sampleRate;
+        }
 
         t.start = origin_;
         t.startUnits.store (0);
-        t.length.store (length);
-        t.written = length;
-        t.blended = true;
-        t.ready.store (true);
+        setData (t, exact ? e.audio : renderLoop (t.source, t.sourceRate, length, sampleRate_, settings.tape), length);
         t.held.store (e.playing && ! startNow);
         t.state.store (e.playing && startNow ? State::Playing : State::Stopped);
     }
@@ -735,6 +785,7 @@ void MultiLooper::process (const float* inL, const float* inR, float* outL, floa
     const float ramp = 1.0f / (float) std::max (1, fade_);
     const float loopLevel = settings.loopLevel.load();
     const bool monitor = settings.monitor.load();
+    const bool ducked = duck_.load();
     const float ceiling = settings.limitOutput.load() ? 1.0f : 1.0e6f;
 
     for (int s = 0; s < numSamples; ++s)
@@ -790,7 +841,8 @@ void MultiLooper::process (const float* inL, const float* inR, float* outL, floa
         }
 
         const float click = metronome();
-        const Frame out = mix * loopLevel + Frame { click, click } + (monitor ? in : Frame());
+        duckGain_ = std::clamp (duckGain_ + (ducked ? -ramp : ramp), 0.0f, 1.0f);
+        const Frame out = (mix * loopLevel + Frame { click, click }) * duckGain_ + (monitor ? in : Frame());
         outL[s] = std::clamp (out.l, -ceiling, ceiling);
         outR[s] = std::clamp (out.r, -ceiling, ceiling);
         ++now_;

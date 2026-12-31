@@ -81,7 +81,7 @@ namespace
         formats.registerBasicFormats();
         std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (std::make_unique<juce::MemoryInputStream> (std::move (audio))));
         if (reader == nullptr || reader->sampleRate <= 0.0 || reader->lengthInSamples <= 0
-            || (double) reader->lengthInSamples > 61.0 * reader->sampleRate)
+            || (double) reader->lengthInSamples > MultiLooper::kMaxStretchedSeconds * reader->sampleRate)
             return false;
 
         juce::AudioBuffer<float> buffer (2, (int) reader->lengthInSamples);

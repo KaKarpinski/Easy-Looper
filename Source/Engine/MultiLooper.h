@@ -1,19 +1,12 @@
 #pragma once
 
+#include "LoopRender.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <vector>
-
-struct Frame
-{
-    float l = 0.0f, r = 0.0f;
-
-    Frame operator+ (Frame o) const noexcept { return { l + o.l, r + o.r }; }
-    Frame operator* (float g) const noexcept { return { l * g, r * g }; }
-    bool operator== (const Frame&) const = default;
-};
 
 // Cztery niezależne kanały (stereo) na wspólnym zegarze.
 // Tryb Click: jednostką jest takt metronomu. Tryb Free: jednostką jest długość pierwszego loopa.
@@ -21,6 +14,7 @@ class MultiLooper
 {
 public:
     static constexpr int kNumTracks = 4;
+    static constexpr double kMaxStretchedSeconds = 400.0; // 60 s nagrane w 240 BPM i zwolnione do 40 BPM
 
     enum class State : int { Empty, Armed, Recording, Closing, Playing, Stopping, Starting, Stopped };
 
@@ -36,6 +30,7 @@ public:
         std::atomic<bool> monitor { false };
         std::atomic<int> latencySamples { 0 }; // wejście + wyjście
         std::atomic<bool> limitOutput { true };
+        std::atomic<bool> tape { false };      // zmiana tempa loopów zmienia też wysokość dźwięku
     };
 
     Settings settings;
@@ -59,12 +54,33 @@ public:
     void clear (int track) noexcept;
     void clearAll() noexcept { clearAll_.store (true); }
 
+    using Signature = std::array<unsigned, kNumTracks>;
+
+    // Zmiana tempa gotowych loopów, zawsze liczona od oryginalnych nagrań. Tylko w trybie metronomu.
+    // renderTempo() liczy długo i wołać je z wątku GUI, muzyka może w tym czasie grać.
+    // applyTempo() podmienia dźwięk, gdy process() nie działa; false = kanały zmieniły się w trakcie liczenia.
+    struct TempoChange
+    {
+        double bpm = 0.0, sampleRate = 0.0;
+        bool tape = false;
+        std::int64_t unit = 0; // 0 = zmiana niemożliwa
+        std::array<std::vector<Frame>, kNumTracks> audio;
+        Signature signature {};
+    };
+    bool canChangeTempo() const noexcept; // są gotowe loopy i nic się nie nagrywa
+    bool isTempoChanged() const noexcept; // któryś loop gra w innym tempie, niż go nagrano; wątek GUI
+    TempoChange renderTempo (double bpm, bool tape) const;
+    bool applyTempo (TempoChange);
+    void duck (bool shouldBeSilent) noexcept { duck_.store (shouldBeSilent); } // płynne ściszenie przed podmianą
+
     struct ExportedTrack
     {
         std::vector<Frame> audio; // puste = kanał bez gotowego loopa
         double sampleRate = 0.0;
         int units = 0;            // długość w taktach (Free: w długościach pierwszego loopa)
         bool playing = false;
+        std::vector<Frame> original; // nagranie sprzed zmiany tempa; puste = tempo się nie zmieniło
+        double originalRate = 0.0;
     };
 
     // Kopie gotowych loopów w najlepszej dostępnej jakości, obrócone do początku najdłuższego z nich:
@@ -72,8 +88,7 @@ public:
     std::array<ExportedTrack, kNumTracks> exportTracks() const;
     bool hasFinishedLoop() const noexcept;
 
-    // Zmienia się, gdy przybędzie lub zniknie gotowy loop; stop/start jej nie zmienia.
-    using Signature = std::array<unsigned, kNumTracks>;
+    // Zmienia się, gdy przybędzie lub zniknie gotowy loop albo zmieni się jego tempo; stop/start jej nie zmienia.
     Signature contentSignature() const noexcept;
 
     // Zastępuje wszystkie kanały zapisaną sesją; bierze settings (tryb, tempo, metrum).
@@ -101,7 +116,7 @@ private:
     struct Track
     {
         std::vector<Frame> data;
-        std::vector<Frame> source; // oryginał sprzed przeliczenia, żeby kolejne zmiany nie psuły jakości
+        std::vector<Frame> source; // oryginał sprzed zmiany tempa lub częstotliwości, żeby kolejne zmiany nie psuły jakości
         double sourceRate = 0.0;   // 0 = brak oryginału, data jest oryginałem
         std::atomic<State> state { State::Empty };
         std::atomic<float> progress { 0.0f };
@@ -124,6 +139,9 @@ private:
         float gain = 0.0f;
     };
 
+    static void keepSource (Track&, double rate);
+    void setData (Track&, std::vector<Frame> data, int length);
+    void moveToUnit (Pos newUnit) noexcept;
     void handlePress (int index) noexcept;
     void startTrack (Track&, Pos start, Pos captureOffset) noexcept;
     void finishTrack (Track&) noexcept;
@@ -164,6 +182,8 @@ private:
     std::atomic<bool> running_ { false };
     std::atomic<bool> clearAll_ { false };
     std::atomic<int> beat_ { 0 };
+    std::atomic<bool> duck_ { false };
+    float duckGain_ = 1.0f;
 
     int clickAge_ = 1 << 30;
     bool clickAccent_ = false;

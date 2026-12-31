@@ -54,6 +54,7 @@ void MainComponent::loadSettings()
     s.clickLevel = (float) p->getDoubleValue ("clickLevel", 40.0) / 100.0f;
     s.loopLevel = (float) p->getDoubleValue ("loopLevel", 100.0) / 100.0f;
     s.clickOn = p->getBoolValue ("click", true);
+    s.tape = p->getBoolValue ("tape", false);
     // Odsłuch celowo zawsze startuje wyłączony: mikrofon + głośniki = sprzężenie.
     core_.loadHardware (*p);
 }
@@ -68,6 +69,7 @@ void MainComponent::saveSettings()
     p->setValue ("clickLevel", s.clickLevel.load() * 100.0);
     p->setValue ("loopLevel", s.loopLevel.load() * 100.0);
     p->setValue ("click", s.clickOn.load());
+    p->setValue ("tape", s.tape.load());
     core_.saveHardware (*p);
 
     if (const auto state = devices_.createStateXml())

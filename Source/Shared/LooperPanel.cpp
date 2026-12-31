@@ -121,7 +121,21 @@ LooperPanel::LooperPanel (LooperCore& core, Options options)
     slider (clickLevel_, clickLabel_, pl ("Głośność metronomu"), 0, 100, 1, " %");
     slider (loopLevel_, loopLabel_, pl ("Głośność loopów"), 0, 100, 1, " %");
     slider (latency_, latencyLabel_, "Korekta latencji", -100, 200, 1, " ms");
-    bpm_.onValueChange = [this, &settings] { settings.bpm = bpm_.getValue(); };
+    bpm_.onValueChange = [this, &settings]
+    {
+        if (core_.looper.isRunning())
+            requestTempo (bpm_.getValue(), pendingTempo_ ? pendingTempo_->tape : settings.tape.load());
+        else
+            settings.bpm = bpm_.getValue();
+    };
+    tape_.onClick = [this, &settings]
+    {
+        if (pendingTempo_ || core_.looper.isTempoChanged())
+            requestTempo (pendingTempo_ ? pendingTempo_->bpm : core_.looper.getGrid().bpm, tape_.getToggleState());
+        else
+            settings.tape = tape_.getToggleState(); // loopy grają w swoim tempie, nie ma czego przeliczać
+    };
+    tape_.setTooltip (pl ("Zmiana tempa loopów zmienia też wysokość dźwięku, jak na magnetofonie"));
     clickLevel_.onValueChange = [this, &settings] { settings.clickLevel = (float) clickLevel_.getValue() / 100.0f; };
     loopLevel_.onValueChange = [this, &settings] { settings.loopLevel = (float) loopLevel_.getValue() / 100.0f; };
     latency_.onValueChange = [this] { core_.latencyMs = latency_.getValue(); core_.updateLatency(); };
@@ -146,6 +160,7 @@ LooperPanel::LooperPanel (LooperCore& core, Options options)
     {
         addAndMakeVisible (audio_);
         addAndMakeVisible (stereo_);
+        addAndMakeVisible (tape_);
     }
 
     versionLabel_.setText (looperBuildInfo(), juce::dontSendNotification);
@@ -166,14 +181,21 @@ void LooperPanel::refresh()
     auto& settings = looper.settings;
     core_.updateLatency();
 
+    applyPendingTempo();
+
     const bool running = looper.isRunning();
+    const bool retimable = looper.canChangeTempo() && ! options_.hosted;
     const bool freeMode = settings.freeMode;
     mode_.setSelectedId (freeMode ? 2 : 1, quiet);
     if (settings.beatUnit.load() == 4 && beats_.indexOfItemId (settings.beatsPerBar.load()) >= 0)
         beats_.setSelectedId (settings.beatsPerBar.load(), quiet);
     else
         beats_.setText (juce::String (settings.beatsPerBar.load()) + "/" + juce::String (settings.beatUnit.load()), quiet);
-    bpm_.setValue (settings.bpm.load(), quiet);
+    if (! pendingTempo_)
+    {
+        bpm_.setValue (settings.bpm.load(), quiet);
+        tape_.setToggleState (settings.tape, quiet);
+    }
     clickLevel_.setValue (settings.clickLevel.load() * 100.0, quiet);
     loopLevel_.setValue (settings.loopLevel.load() * 100.0, quiet);
     latency_.setValue (core_.latencyMs.load(), quiet);
@@ -183,7 +205,8 @@ void LooperPanel::refresh()
 
     mode_.setEnabled (! running);
     beats_.setEnabled (! running && ! freeMode && ! options_.hosted);
-    bpm_.setEnabled (! running && ! freeMode && ! options_.hosted);
+    bpm_.setEnabled ((! running || retimable) && ! freeMode && ! options_.hosted);
+    tape_.setEnabled ((! running || retimable) && ! freeMode);
 
     const bool any = looper.hasFinishedLoop();
     const bool saved = any && core_.isSaved();
@@ -214,6 +237,36 @@ void LooperPanel::refresh()
         pad->repaint();
     repaint (beatArea_);
     repaint (meterArea_);
+}
+
+void LooperPanel::requestTempo (double bpm, bool tape)
+{
+    pendingTempo_ = PendingTempo { bpm, tape, juce::Time::getMillisecondCounter() + 300 };
+}
+
+void LooperPanel::applyPendingTempo()
+{
+    if (! pendingTempo_)
+        return;
+
+    if (! core_.looper.canChangeTempo()) // w międzyczasie ruszyło nagrywanie albo loopy wyczyszczono
+    {
+        if (! core_.looper.isRunning())
+        {
+            core_.looper.settings.bpm = pendingTempo_->bpm;
+            core_.looper.settings.tape = pendingTempo_->tape;
+        }
+        pendingTempo_.reset();
+        return;
+    }
+
+    if (bpm_.isMouseButtonDown (true) || juce::Time::getMillisecondCounter() < pendingTempo_->due)
+        return;
+
+    const auto pending = *pendingTempo_;
+    pendingTempo_.reset();
+    if (std::abs (pending.bpm - core_.looper.getGrid().bpm) > 0.001 || pending.tape != core_.looper.settings.tape)
+        core_.changeTempo (pending.bpm, pending.tape);
 }
 
 void LooperPanel::saveAndReport()
@@ -338,7 +391,9 @@ void LooperPanel::resized()
         column.removeFromTop (8);
     };
     place (left, bpmLabel_, bpm_);
-    click_.setBounds (left.removeFromTop (28));
+    row = left.removeFromTop (28);
+    click_.setBounds (row.removeFromLeft (row.getWidth() / 2));
+    tape_.setBounds (row);
     row = left.removeFromTop (28);
     monitor_.setBounds (row.removeFromLeft (row.getWidth() / 2));
     stereo_.setBounds (row);

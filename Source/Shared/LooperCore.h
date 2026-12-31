@@ -33,6 +33,9 @@ public:
     // Uruchamia funkcję, gdy process() na pewno nie działa. Ustawia właściciel.
     std::function<void (const std::function<void()>&)> withAudioStopped = [] (const auto& f) { f(); };
 
+    // Przelicza gotowe loopy na nowe tempo. Blokuje wątek GUI na czas liczenia; muzyka gra dalej.
+    bool changeTempo (double bpm, bool tape);
+
     static juce::File sessionsFolder();
     bool saveLoops (const juce::File& parent);
     bool openLoops (const juce::File& folder);
