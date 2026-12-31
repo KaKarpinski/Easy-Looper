@@ -47,6 +47,7 @@ void MultiLooper::clearTrack (Track& t) noexcept
     t.length.store (0);
     t.end = -1;
     t.lastPress = -1;
+    t.switchAt = -1;
     t.written = 0;
     t.blended = false;
     t.gain = 0.0f;
@@ -83,6 +84,36 @@ MultiLooper::Pos MultiLooper::quantise (Pos position, Pos grace) const noexcept
 
     const Pos previous = (relative / unit) * unit;
     return origin_ + (relative - previous <= grace ? previous : previous + unit);
+}
+
+// Najbliższy początek okrążenia najdłuższego grającego loopa. Wspólny dla wszystkich kanałów,
+// więc przygotowane zmiany wchodzą razem także przy loopach różnej długości.
+MultiLooper::Pos MultiLooper::nextLap() const noexcept
+{
+    const Track* longest = nullptr;
+
+    for (const auto& t : tracks_)
+    {
+        const auto s = t.state.load();
+        if ((s == State::Playing || s == State::Stopping)
+            && (longest == nullptr || t.length.load() > longest->length.load()))
+            longest = &t;
+    }
+
+    if (longest != nullptr)
+    {
+        const Pos length = longest->length.load();
+        Pos position = (now_ - longest->start) % length;
+        if (position < 0)
+            position += length;
+        return now_ + length - position;
+    }
+
+    for (const auto& t : tracks_)
+        if (t.state.load() == State::Starting)
+            return t.switchAt;
+
+    return quantise (now_, 0); // nic nie gra, ale coś się nagrywa
 }
 
 void MultiLooper::startTrack (Track& t, Pos start, Pos captureOffset) noexcept
@@ -178,6 +209,16 @@ void MultiLooper::handlePress (int index) noexcept
             break;
 
         case State::Playing:
+            t.switchAt = nextLap();
+            t.state.store (State::Stopping);
+            break;
+
+        // Ponowne kliknięcie przed końcem okrążenia odwołuje zmianę.
+        case State::Stopping:
+            t.state.store (State::Playing);
+            break;
+
+        case State::Starting:
             t.state.store (State::Stopped);
             break;
 
@@ -189,8 +230,13 @@ void MultiLooper::handlePress (int index) noexcept
                 for (auto& other : tracks_)
                     other.start += shift;
                 lastBeat_ = -1000000;
+                t.state.store (State::Playing);
             }
-            t.state.store (State::Playing);
+            else
+            {
+                t.switchAt = nextLap();
+                t.state.store (State::Starting);
+            }
             break;
 
         case State::Armed:
@@ -330,10 +376,15 @@ void MultiLooper::process (const float* input, float* output, int numSamples) no
             if (state == State::Closing && now_ >= t.end)
                 t.state.store (state = State::Playing);
 
+            if (state == State::Stopping && now_ >= t.switchAt)
+                t.state.store (state = State::Stopped);
+            else if (state == State::Starting && now_ >= t.switchAt)
+                t.state.store (state = State::Playing);
+
             capture (t);
 
             const int length = t.length.load (std::memory_order_relaxed);
-            const bool playing = state == State::Playing;
+            const bool playing = state == State::Playing || state == State::Stopping;
             t.gain = std::clamp (t.gain + (playing ? ramp : -ramp), 0.0f, 1.0f);
 
             if (length > 0 && (playing || t.gain > 0.0f))
@@ -355,7 +406,7 @@ void MultiLooper::process (const float* input, float* output, int numSamples) no
         const auto state = t.state.load();
         const int length = t.length.load();
 
-        if (state == State::Playing && length > 0)
+        if ((state == State::Playing || state == State::Stopping || state == State::Starting) && length > 0)
             t.progress.store ((float) (((now_ - t.start) % length + length) % length) / (float) length);
         else if (state == State::Recording || state == State::Closing)
             t.progress.store ((float) std::max<Pos> (0, now_ - t.start) / (float) (length > 0 ? length : maxLength_));

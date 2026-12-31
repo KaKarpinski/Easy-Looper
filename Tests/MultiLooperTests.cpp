@@ -96,8 +96,8 @@ int main()
         r.runTo (17900, ramp);
         r.press (2);
         r.runTo (18500, ramp);
-        r.press (0);
-        r.press (1);
+        r.looper.clear (0);
+        r.looper.clear (1);
         r.runTo (19000, ramp);
         expect (std::fabs (r.out[18900] - ramp (16900)) < 1.0e-6f, "late start keeps audio from the bar line");
         r.runTo (20100, ramp);
@@ -146,16 +146,59 @@ int main()
         r.press (0);
         r.runTo (5000);
         r.press (0);
-        r.runTo (5500);
-        expect (r.state (0) == S::Stopped, "third press stops");
-        r.press (0);
         r.runTo (6000);
-        expect (r.state (0) == S::Playing, "fourth press plays");
+        expect (r.state (0) == S::Stopping, "third press waits for the end of the lap");
+        r.runTo (6001);
+        expect (r.state (0) == S::Stopped, "stop happens exactly on the new lap");
+        r.runTo (6500);
         r.press (0);
-        r.runTo (6200);
+        r.runTo (6501);
+        expect (r.state (0) == S::Playing, "start is immediate when nothing plays");
+        r.runTo (7000);
         r.press (0);
-        r.runTo (6201);
+        r.runTo (7500);
+        r.press (0);
+        r.runTo (9000);
+        expect (r.state (0) == S::Playing, "second press cancels a prepared stop");
+        r.press (0);
+        r.runTo (9200);
+        r.press (0);
+        r.runTo (9201);
         expect (r.state (0) == S::Empty && ! r.looper.isRunning(), "double tap clears and stops the clock");
+    }
+    {
+        // A = 1 takt, B = 2 takty (6000–10000), C = 1 takt: zmiany wchodzą razem na okrążeniu B.
+        Rig r;
+        const Signal one = [] (long) { return 0.1f; };
+        r.press (0);
+        r.runTo (3900, one);
+        r.press (0);
+        r.runTo (5900, one);
+        r.press (1);
+        r.runTo (9900, one);
+        r.press (1);
+        r.runTo (11900, one);
+        r.press (2);
+        r.runTo (13900, one);
+        r.press (2);
+        r.runTo (14500, one);
+        r.press (0);
+        r.runTo (16500, one);
+        r.press (2);
+        r.runTo (18000, one);
+        expect (r.state (0) == S::Stopping && r.state (2) == S::Stopping, "two stops stay prepared");
+        expect (std::fabs (r.out[17999] - 0.3f) < 1.0e-4f, "prepared tracks still sound until the lap ends");
+        r.runTo (18001, one);
+        expect (r.state (0) == S::Stopped && r.state (2) == S::Stopped && r.state (1) == S::Playing, "both stop together");
+        r.runTo (18100, one);
+        expect (std::fabs (r.out[18050] - 0.1f) < 1.0e-4f, "only B sounds afterwards");
+        r.press (0);
+        r.runTo (19000, one);
+        r.press (1); // zamiana: A wchodzi, B schodzi
+        r.runTo (22000, one);
+        expect (r.state (0) == S::Starting && r.state (1) == S::Stopping, "a swap can be prepared");
+        r.runTo (22001, one);
+        expect (r.state (0) == S::Playing && r.state (1) == S::Stopped, "swap happens on the same sample");
     }
     {
         Rig r (false, 5.0);

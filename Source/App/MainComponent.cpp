@@ -15,6 +15,8 @@ namespace
             case State::Recording: return juce::Colour (0xffb42318);
             case State::Closing:   return juce::Colour (0xffb42318);
             case State::Playing:   return juce::Colour (0xff067647);
+            case State::Stopping:  return juce::Colour (0xff4d6b2f);
+            case State::Starting:  return juce::Colour (0xff175cd3);
             case State::Stopped:   return juce::Colour (0xff475467);
         }
         return {};
@@ -29,6 +31,8 @@ namespace
             case State::Recording: return "NAGRYWA";
             case State::Closing:   return pl ("KOŃCZY TAKT");
             case State::Playing:   return "GRA";
+            case State::Stopping:  return pl ("ZARAZ STOP");
+            case State::Starting:  return pl ("ZARAZ START");
             case State::Stopped:   return "STOP";
         }
         return {};
@@ -137,6 +141,7 @@ MainComponent::MainComponent (bool openDevices)
 
     loadSettings();
     setSize (820, 600);
+    setWantsKeyboardFocus (true);
     startTimerHz (30);
 
     if (! openDevices)
@@ -154,6 +159,7 @@ MainComponent::MainComponent (bool openDevices)
         {
             if (safe == nullptr)
                 return;
+            safe->grabKeyboardFocus();
             const auto saved = safe->properties_.getUserSettings()->getXmlValue ("audio");
             safe->devices_.initialise (granted ? 2 : 0, 2, saved.get(), true);
             safe->devices_.addAudioCallback (safe.getComponent());
@@ -352,6 +358,18 @@ void MainComponent::timerCallback()
         pad->repaint();
     repaint (beatArea_);
     repaint (meterArea_);
+}
+
+bool MainComponent::keyPressed (const juce::KeyPress& key)
+{
+    const auto modifiers = key.getModifiers();
+    if (modifiers.isCommandDown() || modifiers.isCtrlDown() || modifiers.isAltDown()
+        || juce::CharacterFunctions::toLowerCase (key.getTextCharacter()) != 'm')
+        return false;
+
+    click_.setToggleState (! click_.getToggleState(), juce::sendNotificationSync);
+    looper_.settings.clickOn = click_.getToggleState();
+    return true;
 }
 
 void MainComponent::showAudioSettings()

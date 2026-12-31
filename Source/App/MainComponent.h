@@ -29,6 +29,7 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
 
 private:
     void audioDeviceAboutToStart (juce::AudioIODevice*) override;
@@ -66,7 +67,7 @@ private:
     juce::ComboBox mode_, beats_;
     juce::Slider bpm_, clickLevel_, loopLevel_, latency_;
     juce::Label bpmLabel_, clickLabel_, loopLabel_, latencyLabel_, audioLabel_, midiLabel_;
-    juce::ToggleButton click_ { "Metronom" }, monitor_ { juce::String::fromUTF8 ("Odsłuch wejścia") };
+    juce::ToggleButton click_ { "Metronom (M)" }, monitor_ { juce::String::fromUTF8 ("Odsłuch wejścia") };
     juce::TextButton clearAll_ { juce::String::fromUTF8 ("Wyczyść wszystko") }, audio_ { "Ustawienia audio" };
     juce::Rectangle<int> beatArea_, meterArea_;
 

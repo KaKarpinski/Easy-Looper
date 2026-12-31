@@ -16,6 +16,8 @@ open "build/EasyLooperApp_artefacts/Release/Easy Looper.app"
 ```
 
 - Klik na pusty kanał: nagrywanie. Drugi klik: granie. Kolejne: stop/start. Szybki dwuklik: wyczyszczenie.
+- Stop i start wchodzą od następnego okrążenia najdłuższego grającego loopa, więc można przygotować kilka kanałów naraz. Ponowny klik przed końcem okrążenia odwołuje zmianę. Gdy nic nie gra, start jest natychmiastowy.
+- Klawisz **M** włącza i wyłącza metronom (okno aplikacji musi być aktywne).
 - **Do metronomu**: pierwszy klik daje takt odliczania; start i koniec nagrania są wyrównane do taktu.
 - **Free**: pierwszy loop wyznacza długość, następne są jej wielokrotnością.
 - Tempo, metrum i tryb można zmienić, gdy wszystkie kanały są puste.

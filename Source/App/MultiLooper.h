@@ -13,7 +13,7 @@ class MultiLooper
 public:
     static constexpr int kNumTracks = 4;
 
-    enum class State : int { Empty, Armed, Recording, Closing, Playing, Stopped };
+    enum class State : int { Empty, Armed, Recording, Closing, Playing, Stopping, Starting, Stopped };
 
     struct Settings
     {
@@ -62,6 +62,7 @@ private:
         Pos captureStart = 0; // skąd z wejścia pochodzi próbka 0
         Pos end = -1;         // zaplanowany koniec nagrania
         Pos lastPress = -1;
+        Pos switchAt = -1;    // kiedy Stopping/Starting wchodzi w życie
         int written = 0;
         bool blended = false;
         float gain = 0.0f;
@@ -73,6 +74,7 @@ private:
     void clearTrack (Track&) noexcept;
     void stopIfAllEmpty() noexcept;
     bool anyAudible() const noexcept;
+    Pos nextLap() const noexcept;
     Pos quantise (Pos position, Pos grace) const noexcept;
     void capture (Track&) noexcept;
     float metronome() noexcept;
