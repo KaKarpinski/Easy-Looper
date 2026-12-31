@@ -16,6 +16,8 @@ public:
     static constexpr int kNumTracks = 4;
     static constexpr double kMaxStretchedSeconds = 400.0; // 60 s nagrane w 240 BPM i zwolnione do 40 BPM
 
+    static constexpr float kMaxTrackLevel = 2.0f; // +6 dB
+
     enum class State : int { Empty, Armed, Recording, Closing, Playing, Stopping, Starting, Stopped };
 
     struct Settings
@@ -30,6 +32,7 @@ public:
         std::atomic<bool> monitor { false };
         std::atomic<int> latencySamples { 0 }; // wejście + wyjście
         std::atomic<bool> limitOutput { true };
+        std::array<std::atomic<float>, kNumTracks> trackLevels { 1.0f, 1.0f, 1.0f, 1.0f }; // do kMaxTrackLevel
         std::atomic<bool> tape { false };      // zmiana tempa loopów zmienia też wysokość dźwięku
     };
 
@@ -53,6 +56,10 @@ public:
     void press (int track) noexcept;
     void clear (int track) noexcept;
     void clearAll() noexcept { clearAll_.store (true); }
+
+    // Natychmiast zatrzymuje wszystko, a ponownie wywołane wznawia te same loopy od początku okrążenia.
+    // Gdy wszystkie zatrzymano pojedynczo, rusza wszystkie. W trakcie nagrywania nic nie robi.
+    void toggleAll() noexcept { toggles_.fetch_add (1); }
 
     using Signature = std::array<unsigned, kNumTracks>;
 
@@ -104,8 +111,9 @@ public:
     float getProgress (int track) const noexcept { return tracks_[(size_t) track].progress.load(); }
     int getLength (int track) const noexcept { return tracks_[(size_t) track].length.load(); }
     double getUnits (int track) const noexcept;
+    bool isRecording() const noexcept; // także czekanie na takt i domykanie
     bool isRunning() const noexcept { return running_.load(); }
-    bool isHeld (int track) const noexcept { return tracks_[(size_t) track].held.load(); } // czeka na start DAW
+    bool isHeld (int track) const noexcept { return tracks_[(size_t) track].held.load(); } // czeka na start DAW lub toggleAll()
     int getBeat() const noexcept { return beat_.load(); } // 0 = stoi, inaczej 1..n
     double getSampleRate() const noexcept { return sampleRate_; }
 
@@ -137,12 +145,14 @@ private:
         int written = 0;
         bool blended = false;
         float gain = 0.0f;
+        float level = 1.0f; // wygładzone trackLevels
     };
 
     static void keepSource (Track&, double rate);
     void setData (Track&, std::vector<Frame> data, int length);
     void moveToUnit (Pos newUnit) noexcept;
     void handlePress (int index) noexcept;
+    void handleToggleAll() noexcept;
     void startTrack (Track&, Pos start, Pos captureOffset) noexcept;
     void finishTrack (Track&) noexcept;
     void clearTrack (Track&) noexcept;
@@ -150,7 +160,6 @@ private:
     bool anyAudible() const noexcept;
     Pos nextLap() const noexcept;
     const Track* longestPlaying() const noexcept;
-    bool isRecording() const noexcept;
     double barLength() const noexcept;
     void latchGrid() noexcept;
     void shiftAll (Pos distance) noexcept;
@@ -181,6 +190,7 @@ private:
     int hostErrorBlocks_ = 0;
     std::atomic<bool> running_ { false };
     std::atomic<bool> clearAll_ { false };
+    std::atomic<int> toggles_ { 0 };
     std::atomic<int> beat_ { 0 };
     std::atomic<bool> duck_ { false };
     float duckGain_ = 1.0f;

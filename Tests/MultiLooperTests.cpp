@@ -565,6 +565,62 @@ int main()
                 "tempo: channels recorded at different tempos scale together");
     }
     {
+        // Spacja: wszystko staje od razu i wraca razem od początku.
+        Rig r;
+        const Signal one = [] (long t) { return t < 9000 ? 0.25f : 0.0f; };
+        r.press (0);
+        r.runTo (3900, one);
+        r.press (0);
+        r.runTo (4300, one);
+        r.press (1);
+        r.runTo (6500, one);
+        r.looper.toggleAll();
+        r.runTo (6600, one);
+        expect (r.state (1) == S::Recording && r.state (0) == S::Playing, "space: ignored while recording");
+        r.runTo (9900, one);
+        r.press (1);
+        r.runTo (10700, one);
+        expect (r.looper.getLength (0) == 2000 && r.looper.getLength (1) == 4000, "space: setup");
+        r.looper.toggleAll();
+        r.runTo (10720, one);
+        expect (r.state (0) == S::Stopped && r.state (1) == S::Stopped && r.out.back() == 0.0f, "space: stops everything at once");
+        r.runTo (11234, one);
+        r.looper.toggleAll();
+        r.runTo (11235, one);
+        expect (r.state (0) == S::Playing && r.state (1) == S::Playing && r.looper.getProgress (0) < 0.001f && r.looper.getProgress (1) < 0.001f,
+                "space: starts everything from the beginning");
+
+        r.runTo (12000, one);
+        r.press (1);
+        r.runTo (15300, one);
+        expect (r.state (1) == S::Stopped && r.state (0) == S::Playing, "space: B stopped by the pad");
+        r.looper.toggleAll();
+        r.runTo (15400, one);
+        r.looper.toggleAll();
+        r.runTo (15500, one);
+        expect (r.state (0) == S::Playing && r.state (1) == S::Stopped, "space: a loop stopped by the pad stays stopped");
+        r.press (0);
+        r.runTo (17500, one);
+        r.looper.toggleAll();
+        r.runTo (17600, one);
+        expect (r.state (0) == S::Playing && r.state (1) == S::Playing, "space: starts all when all were stopped one by one");
+
+        // Głośność kanałów: każdy osobno, zmiana bez skoku.
+        r.runTo (17800, one);
+        expect (std::fabs (r.out.back() - 0.5f) < 1.0e-4f, "level: both channels at 0 dB");
+        r.looper.settings.trackLevels[1] = 0.0f;
+        r.runTo (17900, one);
+        expect (std::fabs (r.out.back() - 0.25f) < 1.0e-4f, "level: B silenced, A untouched");
+        r.looper.settings.trackLevels[0] = 2.0f;
+        r.runTo (18000, one);
+        expect (std::fabs (r.out.back() - 0.5f) < 1.0e-4f, "level: A boosted by 6 dB");
+        float jump = 0.0f;
+        for (size_t t = 17801; t < 18000; ++t)
+            jump = std::max (jump, std::fabs (r.out[t] - r.out[t - 1]));
+        expect (jump <= 0.0501f, "level: change is a ramp"); // przy 1000 Hz rampa 5 ms to 5 próbek
+        expect (std::fabs (r.looper.exportTracks()[0].audio[500].l - 0.25f) < 1.0e-4f, "level: recording itself is unchanged");
+    }
+    {
         // Zapis z prawdziwego pedału: A w parach, B–D pojedynczo.
         PadMapper m;
         int a = 0, others = 0;

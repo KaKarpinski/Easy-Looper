@@ -3,6 +3,7 @@
 namespace
 {
     constexpr int kStateMagic = 0x32504c45; // "ELP2"
+    constexpr int kLevelsMagic = 0x4c564c45;  // "ELVL", dopisane na końcu; starsze projekty tego nie mają
 
     class Editor final : public juce::AudioProcessorEditor
     {
@@ -248,6 +249,9 @@ void LooperProcessor::getStateInformation (juce::MemoryBlock& destination)
         out.writeBool (track.playing);
         out.write (cache.getData(), cache.getSize());
     }
+    out.writeInt (kLevelsMagic);
+    for (const auto& level : s.trackLevels)
+        out.writeFloat (level);
     cachedSignature_ = signature;
 }
 
@@ -277,6 +281,13 @@ void LooperProcessor::setStateInformation (const void* data, int size)
         track.units = units;
     }
 
+    std::array<float, MultiLooper::kNumTracks> levels;
+    levels.fill (1.0f);
+    if (in.getNumBytesRemaining() >= 20 && in.readInt() == kLevelsMagic)
+        for (auto& level : levels)
+            if (const float value = in.readFloat(); std::isfinite (value))
+                level = juce::jlimit (0.0f, MultiLooper::kMaxTrackLevel, value);
+
     core.withAudioStopped ([&]
     {
         auto& s = core.looper.settings;
@@ -285,6 +296,8 @@ void LooperProcessor::setStateInformation (const void* data, int size)
         s.monitor = monitor;
         s.clickLevel = juce::jlimit (0.0f, 1.0f, clickLevel);
         s.loopLevel = juce::jlimit (0.0f, 1.0f, loopLevel);
+        for (size_t i = 0; i < levels.size(); ++i)
+            s.trackLevels[i] = levels[i];
         if (bpm > 0.0 && beats > 0 && beatUnit > 0)
         {
             s.bpm = bpm;

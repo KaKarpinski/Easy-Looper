@@ -687,6 +687,24 @@ void MultiLooper::handlePress (int index) noexcept
     t.lastPress = now_;
 }
 
+void MultiLooper::handleToggleAll() noexcept
+{
+    if (! running_.load() || isRecording())
+        return;
+
+    if (anyAudible())
+    {
+        hostStopped();
+        return;
+    }
+
+    if (std::none_of (tracks_.begin(), tracks_.end(), [] (const Track& t) { return t.held.load(); }))
+        for (auto& t : tracks_)
+            t.held.store (t.state.load() == State::Stopped);
+
+    hostStarted();
+}
+
 void MultiLooper::capture (Track& t) noexcept
 {
     const auto state = t.state.load();
@@ -782,6 +800,13 @@ void MultiLooper::process (const float* inL, const float* inR, float* outL, floa
             handlePress (i);
     }
 
+    for (int n = toggles_.exchange (0); n > 0; --n)
+        handleToggleAll();
+
+    std::array<float, kNumTracks> levels;
+    for (size_t i = 0; i < levels.size(); ++i)
+        levels[i] = std::clamp (settings.trackLevels[i].load(), 0.0f, kMaxTrackLevel);
+
     const float ramp = 1.0f / (float) std::max (1, fade_);
     const float loopLevel = settings.loopLevel.load();
     const bool monitor = settings.monitor.load();
@@ -795,9 +820,11 @@ void MultiLooper::process (const float* inL, const float* inR, float* outL, floa
 
         Frame mix;
 
-        for (auto& t : tracks_)
+        for (size_t i = 0; i < tracks_.size(); ++i)
         {
+            auto& t = tracks_[i];
             auto state = t.state.load (std::memory_order_relaxed);
+            t.level += std::clamp (levels[i] - t.level, -ramp, ramp); // przesuwanie suwaka bez trzasków
 
             if (state == State::Empty)
                 continue;
@@ -836,7 +863,7 @@ void MultiLooper::process (const float* inL, const float* inR, float* outL, floa
                 Pos pos = (now_ - t.start) % length;
                 if (pos < 0)
                     pos += length;
-                mix = mix + t.data[(size_t) pos] * t.gain;
+                mix = mix + t.data[(size_t) pos] * (t.gain * t.level);
             }
         }
 

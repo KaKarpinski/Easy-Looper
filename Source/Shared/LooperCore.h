@@ -39,7 +39,7 @@ public:
     static juce::File sessionsFolder();
     bool saveLoops (const juce::File& parent);
     bool openLoops (const juce::File& folder);
-    bool isSaved() const { return looper.contentSignature() == savedSignature_; }
+    bool isSaved() const;
     juce::String message; // wynik ostatniego zapisu lub otwarcia
 
     // Ustawienia sprzętu: wspólne dla wszystkich projektów na danym komputerze.
@@ -56,5 +56,8 @@ private:
     juce::String lastMidi_ { "-" };
     std::vector<std::unique_ptr<juce::MidiInput>> inputs_;
     std::atomic<bool> midiEnabled_ { false };
+    using Levels = std::array<float, MultiLooper::kNumTracks>;
+    Levels trackLevels() const;
     MultiLooper::Signature savedSignature_ {};
+    Levels savedLevels_ {};
 };

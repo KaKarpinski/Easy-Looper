@@ -8,6 +8,8 @@ namespace
 
     juce::String pl (const char* text) { return juce::String::fromUTF8 (text); }
 
+    constexpr double kSilenceDb = -40.0; // lewy koniec suwaka kanału = cisza
+
     juce::Colour colourFor (State state)
     {
         switch (state)
@@ -53,7 +55,7 @@ void PadComponent::paint (juce::Graphics& g)
     g.setFont (juce::FontOptions (56.0f, juce::Font::bold));
     g.drawText (juce::String::charToString ((juce::juce_wchar) ('A' + index_)), getLocalBounds().withTrimmedBottom (70), juce::Justification::centred);
     g.setFont (juce::FontOptions (15.0f, juce::Font::bold));
-    g.drawText (looper_.isHeld (index_) ? pl ("CZEKA NA PLAY") : nameFor (state), getLocalBounds().removeFromBottom (78).removeFromTop (22), juce::Justification::centred);
+    g.drawText (looper_.isHeld (index_) ? (hosted_ ? pl ("CZEKA NA PLAY") : juce::String ("PAUZA")) : nameFor (state), getLocalBounds().removeFromBottom (78).removeFromTop (22), juce::Justification::centred);
 
     if (const int length = looper_.getLength (index_); length > 0)
     {
@@ -78,7 +80,27 @@ LooperPanel::LooperPanel (LooperCore& core, Options options)
 
     for (int i = 0; i < MultiLooper::kNumTracks; ++i)
     {
-        addAndMakeVisible (pads_.add (new PadComponent (core_.looper, i)));
+        addAndMakeVisible (pads_.add (new PadComponent (core_.looper, i, options_.hosted)));
+
+        auto* level = trackLevels_.add (new juce::Slider (juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight));
+        level->setTextBoxStyle (juce::Slider::TextBoxRight, false, 66, 22);
+        level->setRange (kSilenceDb, 6.0, 0.5);
+        level->setSkewFactorFromMidPoint (-10.0);
+        level->setDoubleClickReturnValue (true, 0.0);
+        level->textFromValueFunction = [] (double db)
+        {
+            return db <= kSilenceDb ? pl ("cisza") : (db > 0.0 ? "+" : "") + juce::String (db, 1) + " dB";
+        };
+        level->valueFromTextFunction = [] (const juce::String& text)
+        {
+            return text.trim().startsWithIgnoreCase ("c") ? kSilenceDb : text.replaceCharacter (',', '.').getDoubleValue();
+        };
+        level->onValueChange = [&settings, i, level]
+        {
+            settings.trackLevels[(size_t) i] = juce::Decibels::decibelsToGain ((float) level->getValue(), (float) kSilenceDb);
+        };
+        level->updateText();
+        addAndMakeVisible (level);
 
         auto* learn = learnButtons_.add (new juce::TextButton);
         learn->onClick = [this, i] { core_.toggleLearn (i); };
@@ -167,7 +189,7 @@ LooperPanel::LooperPanel (LooperCore& core, Options options)
     versionLabel_.setFont (juce::FontOptions (12.0f));
     versionLabel_.setColour (juce::Label::textColourId, juce::Colour (0xff98a2b3));
     versionLabel_.setJustificationType (juce::Justification::centredRight);
-    setSize (820, 600);
+    setSize (820, 634);
     setWantsKeyboardFocus (true);
     refresh();
     startTimerHz (30);
@@ -182,6 +204,8 @@ void LooperPanel::refresh()
     core_.updateLatency();
 
     applyPendingTempo();
+    if (! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::spaceKey))
+        spaceDown_ = false;
 
     const bool running = looper.isRunning();
     const bool retimable = looper.canChangeTempo() && ! options_.hosted;
@@ -224,6 +248,7 @@ void LooperPanel::refresh()
                                        : juce::String ("brak");
         learnButtons_[i]->setButtonText (learning == i ? pl ("Naciśnij pedał…") : "MIDI: " + text);
         releaseToggles_[i]->setToggleState (pad.sendsRelease, quiet);
+        trackLevels_[i]->setValue (juce::Decibels::gainToDecibels (settings.trackLevels[(size_t) i].load(), (float) kSilenceDb), quiet);
     }
 
     const auto names = core_.midiNames();
@@ -320,8 +345,24 @@ void LooperPanel::chooseSession()
 bool LooperPanel::keyPressed (const juce::KeyPress& key)
 {
     const auto modifiers = key.getModifiers();
-    if (modifiers.isCommandDown() || modifiers.isCtrlDown() || modifiers.isAltDown()
-        || juce::CharacterFunctions::toLowerCase (key.getTextCharacter()) != 'm')
+    if (modifiers.isCommandDown() || modifiers.isCtrlDown() || modifiers.isAltDown())
+        return false;
+
+    if (key.isKeyCode (juce::KeyPress::spaceKey))
+    {
+        if (options_.hosted) // w DAW spacja steruje projektem, a loopy idą za nim
+            return false;
+        if (! spaceDown_) // przytrzymany klawisz się powtarza
+        {
+            if (core_.looper.isRecording())
+                core_.message = pl ("Spacja zadziała po zakończeniu nagrywania.");
+            core_.looper.toggleAll();
+        }
+        spaceDown_ = true;
+        return true;
+    }
+
+    if (juce::CharacterFunctions::toLowerCase (key.getTextCharacter()) != 'm')
         return false;
 
     core_.looper.settings.clickOn = ! core_.looper.settings.clickOn.load();
@@ -357,6 +398,7 @@ void LooperPanel::resized()
     area.removeFromTop (14);
 
     auto padRow = area.removeFromTop (190);
+    auto levelRow = area.removeFromTop (34).withTrimmedTop (8);
     auto learnRow = area.removeFromTop (38).withTrimmedTop (8);
     auto releaseRow = area.removeFromTop (30);
     const int gap = 12, width = (padRow.getWidth() - 3 * gap) / 4;
@@ -364,6 +406,7 @@ void LooperPanel::resized()
     {
         const int x = padRow.getX() + i * (width + gap);
         pads_[i]->setBounds (x, padRow.getY(), width, padRow.getHeight());
+        trackLevels_[i]->setBounds (x, levelRow.getY(), width, levelRow.getHeight());
         learnButtons_[i]->setBounds (x, learnRow.getY(), width, learnRow.getHeight());
         releaseToggles_[i]->setBounds (x, releaseRow.getY(), width, releaseRow.getHeight());
     }

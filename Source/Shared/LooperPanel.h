@@ -5,7 +5,7 @@
 class PadComponent final : public juce::Component
 {
 public:
-    PadComponent (MultiLooper& looper, int index) : looper_ (looper), index_ (index) {}
+    PadComponent (MultiLooper& looper, int index, bool hosted) : looper_ (looper), index_ (index), hosted_ (hosted) {}
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override { looper_.press (index_); }
@@ -13,6 +13,7 @@ public:
 private:
     MultiLooper& looper_;
     int index_;
+    bool hosted_;
 };
 
 // Okno loopera. Stan trzyma LooperCore, więc okno pluginu można zamykać bez skutków dla loopów.
@@ -46,11 +47,13 @@ private:
     LooperCore& core_;
     Options options_;
     float meter_ = 0.0f;
+    bool spaceDown_ = false;
 
     struct PendingTempo { double bpm; bool tape; juce::uint32 due; };
     std::optional<PendingTempo> pendingTempo_; // czeka, aż suwak się zatrzyma
 
     juce::OwnedArray<PadComponent> pads_;
+    juce::OwnedArray<juce::Slider> trackLevels_;
     juce::OwnedArray<juce::TextButton> learnButtons_;
     juce::OwnedArray<juce::ToggleButton> releaseToggles_;
 

@@ -143,6 +143,24 @@ void LooperCore::saveHardware (juce::PropertiesFile& p) const
     }
 }
 
+LooperCore::Levels LooperCore::trackLevels() const
+{
+    Levels levels;
+    for (size_t i = 0; i < levels.size(); ++i)
+        levels[i] = looper.settings.trackLevels[i];
+    return levels;
+}
+
+bool LooperCore::isSaved() const
+{
+    const auto signature = looper.contentSignature();
+    const auto levels = trackLevels();
+    for (size_t i = 0; i < levels.size(); ++i)
+        if (signature[i] != 0 && std::abs (levels[i] - savedLevels_[i]) > 1.0e-6f) // głośność pustego kanału nie ma znaczenia
+            return false;
+    return signature == savedSignature_;
+}
+
 juce::File LooperCore::sessionsFolder()
 {
     return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Easy Looper");
@@ -217,6 +235,7 @@ namespace
 bool LooperCore::saveLoops (const juce::File& parent)
 {
     const auto signature = looper.contentSignature();
+    const auto levels = trackLevels();
     const auto tracks = looper.exportTracks();
     const auto grid = looper.getGrid();
 
@@ -245,6 +264,7 @@ bool LooperCore::saveLoops (const juce::File& parent)
         info->setProperty ("file", file.getFileName());
         info->setProperty ("units", track.units);
         info->setProperty ("playing", track.playing);
+        info->setProperty ("level", levels[(size_t) i]); // WAV zostaje w oryginalnej głośności
         if (! track.original.empty()) // pozwala po otwarciu wrócić do pierwotnego tempa bez strat
         {
             const auto original = folder.getChildFile (letter + "-original.wav");
@@ -275,7 +295,10 @@ bool LooperCore::saveLoops (const juce::File& parent)
     message = ok ? "Zapisano " + saved.joinIntoString (", ") + ":\n" + folder.getFileName()
                  : pl ("Nie udało się zapisać. Sprawdź miejsce na dysku i folder Muzyka.");
     if (ok)
+    {
         savedSignature_ = signature;
+        savedLevels_ = levels;
+    }
     return ok;
 }
 
@@ -299,6 +322,8 @@ bool LooperCore::openLoops (const juce::File& folder)
         return fail (pl ("Plik session.json jest uszkodzony."));
 
     std::array<MultiLooper::ExportedTrack, MultiLooper::kNumTracks> tracks;
+    Levels levels;
+    levels.fill (1.0f);
     double unitSeconds = freeMode ? 0.0 : 60.0 / bpm * beats * 4.0 / beatUnit;
 
     for (const auto& info : *list)
@@ -328,6 +353,8 @@ bool LooperCore::openLoops (const juce::File& folder)
 
         track.units = units;
         track.playing = info["playing"];
+        if (info.hasProperty ("level"))
+            levels[(size_t) index] = juce::jlimit (0.0f, MultiLooper::kMaxTrackLevel, (float) info["level"]);
     }
 
     withAudioStopped ([&]
@@ -336,6 +363,8 @@ bool LooperCore::openLoops (const juce::File& folder)
         auto& settings = looper.settings;
         settings.freeMode = freeMode;
         settings.tape = (bool) root["tape"];
+        for (size_t i = 0; i < levels.size(); ++i)
+            settings.trackLevels[i] = levels[i];
         if (! freeMode)
         {
             settings.bpm = bpm;
@@ -345,6 +374,7 @@ bool LooperCore::openLoops (const juce::File& folder)
         looper.importTracks (tracks);
     });
     savedSignature_ = looper.contentSignature();
+    savedLevels_ = levels;
     message = "Otwarto:\n" + folder.getFileName();
     return true;
 }
