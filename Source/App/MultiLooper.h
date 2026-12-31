@@ -56,6 +56,10 @@ public:
     std::array<ExportedTrack, kNumTracks> exportTracks() const;
     bool hasFinishedLoop() const noexcept;
 
+    // Zastępuje wszystkie kanały zapisaną sesją; bierze settings (tryb, tempo, metrum).
+    // Kanały z playing = true ruszają od razu. Wołać tylko wtedy, gdy process() nie działa.
+    void importTracks (const std::array<ExportedTrack, kNumTracks>& tracks);
+
     State getState (int track) const noexcept { return tracks_[(size_t) track].state.load(); }
     float getProgress (int track) const noexcept { return tracks_[(size_t) track].progress.load(); }
     int getLength (int track) const noexcept { return tracks_[(size_t) track].length.load(); }

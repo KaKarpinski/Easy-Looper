@@ -291,6 +291,46 @@ int main()
                     && std::fabs (e[1].audio[1000] - 0.04f) < 1.0e-6f, "shifted loops are rotated to a common start");
     }
     {
+        // Zapis i otwarcie, także na urządzeniu o innej częstotliwości.
+        Rig r;
+        const Signal sine = [] (long t) { return 0.3f * std::sin ((float) (t % 2000) * 6.2831853f * 20.0f / 2000.0f); };
+        r.press (0);
+        r.runTo (3900, sine);
+        r.press (0);
+        r.runTo (5900, sine);
+        r.press (1);
+        r.runTo (11900, sine);
+        r.press (1);
+        r.runTo (12500, sine);
+        auto saved = r.looper.exportTracks();
+        saved[0].playing = false;
+
+        Rig q;
+        q.press (3);
+        q.runTo (3000);
+        q.looper.importTracks (saved);
+        q.runTo (9000);
+        bool same = true;
+        for (size_t i = 0; i < 6000; ++i)
+            same = same && (i < 10 || std::fabs (q.out[3000 + i] - saved[1].audio[i]) < 1.0e-6f);
+        expect (same && q.state (0) == S::Stopped && q.state (1) == S::Playing && q.state (3) == S::Empty, "opened session replaces tracks and plays");
+        const auto again = q.looper.exportTracks();
+        expect (again[0].audio == saved[0].audio && again[1].audio == saved[1].audio, "save after open is lossless");
+        q.press (2);
+        q.runTo (9500);
+        expect (q.state (2) == S::Recording, "a new take joins the opened session on the bar");
+
+        Rig z;
+        z.looper.changeSampleRate (1470.0);
+        z.looper.importTracks (saved);
+        expect (z.looper.getLength (0) == 2940 && z.looper.getLength (1) == 8820
+                    && z.looper.exportTracks()[1].audio == saved[1].audio, "session opens at another sample rate");
+
+        Rig f (true);
+        f.looper.importTracks (saved);
+        expect (f.looper.getLength (1) == 6000 && std::fabs (f.looper.getUnits (1) - 3.0) < 1.0e-9, "free session takes the unit from the file");
+    }
+    {
         Rig r (false, 5.0);
         r.press (0);
         r.runTo (7000);

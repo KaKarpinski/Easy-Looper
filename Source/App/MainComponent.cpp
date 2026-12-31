@@ -137,13 +137,14 @@ MainComponent::MainComponent (bool openDevices)
     clearAll_.onClick = [this] { looper_.clearAll(); };
     audio_.onClick = [this] { showAudioSettings(); };
     save_.onClick = [this] { saveLoops (sessionsFolder()); };
+    open_.onClick = [this] { chooseSession(); };
     showSaved_.onClick = []
     {
         sessionsFolder().createDirectory();
         sessionsFolder().startAsProcess();
     };
     for (auto* c : std::initializer_list<juce::Component*> { &click_, &monitor_, &clearAll_, &audio_, &audioLabel_, &midiLabel_,
-                                                                  &save_, &showSaved_, &saveLabel_ })
+                                                                  &save_, &open_, &showSaved_, &saveLabel_ })
         addAndMakeVisible (c);
 
     loadSettings();
@@ -446,6 +447,109 @@ void MainComponent::saveLoops (const juce::File& parent)
                         juce::dontSendNotification);
 }
 
+void MainComponent::chooseSession()
+{
+    sessionsFolder().createDirectory();
+    chooser_ = std::make_unique<juce::FileChooser> (pl ("Wybierz folder z zapisanymi loopami"), sessionsFolder(), "*.json");
+
+    using Flags = juce::FileBrowserComponent;
+    chooser_->launchAsync (Flags::openMode | Flags::canSelectFiles | Flags::canSelectDirectories, [this] (const juce::FileChooser& chooser)
+    {
+        const auto chosen = chooser.getResult();
+        if (chosen == juce::File())
+            return;
+
+        const auto folder = chosen.isDirectory() ? chosen : chosen.getParentDirectory();
+        juce::Component::SafePointer<MainComponent> safe (this);
+        const auto open = [safe, folder]
+        {
+            if (safe == nullptr)
+                return;
+            const auto error = safe->openLoops (folder);
+            safe->saveLabel_.setText (error.isEmpty() ? "Otwarto:\n" + folder.getFileName() : error, juce::dontSendNotification);
+        };
+
+        if (! looper_.isRunning())
+            return open();
+
+        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                          .withIconType (juce::MessageBoxIconType::WarningIcon)
+                                          .withTitle (pl ("Zastąpić obecne loopy?"))
+                                          .withMessage (pl ("Niezapisane kanały znikną."))
+                                          .withButton (pl ("Zastąp"))
+                                          .withButton ("Anuluj")
+                                          .withAssociatedComponent (this),
+                                      [open] (int button) { if (button == 1) open(); });
+    });
+}
+
+// Najpierw sprawdzamy całą sesję, a dopiero potem ruszamy obecne loopy.
+juce::String MainComponent::openLoops (const juce::File& folder)
+{
+    const auto root = juce::JSON::parse (folder.getChildFile ("session.json"));
+    const auto* list = root["tracks"].getArray();
+    if (list == nullptr || list->isEmpty())
+        return pl ("W tym folderze nie ma zapisanej sesji.");
+    if ((int) root["version"] != 1)
+        return pl ("Ta sesja pochodzi z nowszej wersji aplikacji.");
+
+    const bool freeMode = root["mode"].toString() == "free";
+    const double bpm = root["bpm"];
+    const int beats = root["beatsPerBar"];
+    if (! freeMode && (bpm < 40.0 || bpm > 240.0 || beats < 2 || beats > 7))
+        return pl ("Plik session.json jest uszkodzony.");
+
+    std::array<MultiLooper::ExportedTrack, MultiLooper::kNumTracks> tracks;
+    double unitSeconds = freeMode ? 0.0 : 60.0 / bpm * beats;
+    juce::WavAudioFormat wav;
+
+    for (const auto& info : *list)
+    {
+        const auto letter = info["track"].toString();
+        const int index = letter.length() == 1 ? (int) letter[0] - 'A' : -1;
+        const int units = info["units"];
+        const auto name = info["file"].toString();
+        if (index < 0 || index >= MultiLooper::kNumTracks || units < 1 || name != juce::File::createLegalFileName (name))
+            return pl ("Plik session.json jest uszkodzony.");
+
+        auto stream = folder.getChildFile (name).createInputStream();
+        std::unique_ptr<juce::AudioFormatReader> reader (stream != nullptr ? wav.createReaderFor (stream.release(), true) : nullptr);
+        if (reader == nullptr || reader->sampleRate <= 0.0 || reader->lengthInSamples <= 0)
+            return pl ("Brakuje pliku lub nie da się go odczytać: ") + name;
+
+        const double seconds = (double) reader->lengthInSamples / reader->sampleRate;
+        if (unitSeconds <= 0.0)
+            unitSeconds = seconds / units;
+        if (seconds > 61.0 || std::abs (seconds - units * unitSeconds) > 0.01)
+            return pl ("Długość pliku nie zgadza się z sesją: ") + name;
+
+        juce::AudioBuffer<float> buffer (1, (int) reader->lengthInSamples);
+        if (! reader->read (&buffer, 0, buffer.getNumSamples(), 0, true, false))
+            return pl ("Nie da się odczytać pliku: ") + name;
+
+        auto& track = tracks[(size_t) index];
+        track.audio.assign (buffer.getReadPointer (0), buffer.getReadPointer (0) + buffer.getNumSamples());
+        track.sampleRate = reader->sampleRate;
+        track.units = units;
+        track.playing = info["playing"];
+    }
+
+    mode_.setSelectedId (freeMode ? 2 : 1, juce::sendNotificationSync);
+    if (! freeMode)
+    {
+        beats_.setSelectedId (beats, juce::sendNotificationSync);
+        bpm_.setValue (bpm, juce::sendNotificationSync);
+    }
+
+    const bool wasOpen = devices_.getCurrentAudioDevice() != nullptr;
+    devices_.removeAudioCallback (this);
+    looper_.importTracks (tracks);
+    if (wasOpen)
+        devices_.addAudioCallback (this);
+
+    return {};
+}
+
 bool MainComponent::keyPressed (const juce::KeyPress& key)
 {
     const auto modifiers = key.getModifiers();
@@ -544,7 +648,10 @@ void MainComponent::resized()
     audio_.setBounds (row.withTrimmedLeft (10));
     area.removeFromTop (8);
     row = area.removeFromTop (32);
-    save_.setBounds (row.removeFromLeft (row.getWidth() / 2 - 5));
+    const int third = (row.getWidth() - 20) / 3;
+    save_.setBounds (row.removeFromLeft (third));
+    row.removeFromLeft (10);
+    open_.setBounds (row.removeFromLeft (third));
     showSaved_.setBounds (row.withTrimmedLeft (10));
     saveLabel_.setBounds (left.withTrimmedTop (10).removeFromTop (44));
 }

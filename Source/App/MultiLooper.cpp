@@ -223,6 +223,62 @@ std::array<MultiLooper::ExportedTrack, MultiLooper::kNumTracks> MultiLooper::exp
     return result;
 }
 
+void MultiLooper::importTracks (const std::array<ExportedTrack, kNumTracks>& imported)
+{
+    if (ring_.empty())
+        return;
+
+    clearAll_.store (false);
+    for (auto& t : tracks_)
+    {
+        t.presses.store (0);
+        t.clearRequest.store (false);
+        clearTrack (t);
+    }
+    stopIfAllEmpty();
+
+    const auto first = std::find_if (imported.begin(), imported.end(), [] (const ExportedTrack& e) { return e.units > 0; });
+    if (first == imported.end())
+        return;
+
+    free_ = settings.freeMode.load();
+    beats_ = std::clamp (settings.beatsPerBar.load(), 1, 16);
+    const double unit = free_
+        ? (double) first->audio.size() / first->units * sampleRate_ / first->sampleRate
+        : sampleRate_ * 60.0 / std::clamp (settings.bpm.load(), 40.0, 240.0) * beats_;
+    unit_.store (std::max<Pos> (1, std::llround (unit)));
+    origin_ = now_;
+    lastBeat_ = -1000000;
+
+    for (size_t i = 0; i < imported.size(); ++i)
+    {
+        const auto& e = imported[i];
+        if (e.units <= 0 || e.audio.empty())
+            continue;
+
+        auto& t = tracks_[i];
+        const int length = (int) (e.units * unit_.load());
+        const bool exact = length == (int) e.audio.size() && std::fabs (e.sampleRate - sampleRate_) < 0.5;
+
+        auto data = exact ? e.audio : resampleLoop (e.audio, length);
+        data.resize ((size_t) (std::max (maxLength_, length) + fade_), 0.0f);
+        t.data = std::move (data);
+        if (! exact)
+            t.source = e.audio;
+        t.sourceRate = exact ? 0.0 : e.sampleRate;
+
+        t.start = origin_;
+        t.startUnits.store (0);
+        t.length.store (length);
+        t.written = length;
+        t.blended = true;
+        t.ready.store (true);
+        t.state.store (e.playing ? State::Playing : State::Stopped);
+    }
+
+    running_.store (true);
+}
+
 void MultiLooper::clearTrack (Track& t) noexcept
 {
     t.state.store (State::Empty);

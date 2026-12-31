@@ -45,6 +45,8 @@ private:
     void saveSettings();
     void showAudioSettings();
     void saveLoops (const juce::File& parent);
+    void chooseSession();
+    juce::String openLoops (const juce::File& folder); // pusty = sukces, inaczej opis błędu
     static juce::File sessionsFolder();
 
     MultiLooper looper_;
@@ -71,7 +73,8 @@ private:
     juce::Label bpmLabel_, clickLabel_, loopLabel_, latencyLabel_, audioLabel_, midiLabel_, saveLabel_;
     juce::ToggleButton click_ { "Metronom (M)" }, monitor_ { juce::String::fromUTF8 ("Odsłuch wejścia") };
     juce::TextButton clearAll_ { juce::String::fromUTF8 ("Wyczyść wszystko") }, audio_ { "Ustawienia audio" },
-                     save_ { "Zapisz loopy" }, showSaved_ { juce::String::fromUTF8 ("Pokaż zapisane") };
+                     save_ { "Zapisz loopy" }, open_ { juce::String::fromUTF8 ("Otwórz…") }, showSaved_ { juce::String::fromUTF8 ("Pokaż pliki") };
+    std::unique_ptr<juce::FileChooser> chooser_;
     juce::Rectangle<int> beatArea_, meterArea_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
