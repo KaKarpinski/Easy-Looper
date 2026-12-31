@@ -136,7 +136,7 @@ MainComponent::MainComponent (bool openDevices)
     monitor_.onClick = [this] { looper_.settings.monitor = monitor_.getToggleState(); };
     clearAll_.onClick = [this] { looper_.clearAll(); };
     audio_.onClick = [this] { showAudioSettings(); };
-    save_.onClick = [this] { saveLoops (sessionsFolder()); };
+    save_.onClick = [this] { saveAndReport(); };
     open_.onClick = [this] { chooseSession(); };
     showSaved_.onClick = []
     {
@@ -330,7 +330,7 @@ void MainComponent::timerCallback()
     mode_.setEnabled (! running);
     beats_.setEnabled (! running && ! freeMode);
     bpm_.setEnabled (! running && ! freeMode);
-    save_.setEnabled (looper_.hasFinishedLoop());
+    updateSaveButton();
 
     juce::String midi;
     {
@@ -374,8 +374,31 @@ juce::File MainComponent::sessionsFolder()
     return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Easy Looper");
 }
 
-void MainComponent::saveLoops (const juce::File& parent)
+void MainComponent::updateSaveButton()
 {
+    const bool any = looper_.hasFinishedLoop();
+    const bool saved = any && looper_.contentSignature() == savedSignature_;
+    save_.setEnabled (any && ! saved);
+    save_.setButtonText (saved ? pl ("Zapisano ✓") : "Zapisz loopy");
+}
+
+void MainComponent::saveAndReport()
+{
+    const bool ok = saveLoops (sessionsFolder());
+    updateSaveButton();
+
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                      .withIconType (ok ? juce::MessageBoxIconType::InfoIcon : juce::MessageBoxIconType::WarningIcon)
+                                      .withTitle (ok ? pl ("Loopy zapisane") : pl ("Nie zapisano loopów"))
+                                      .withMessage (saveLabel_.getText())
+                                      .withButton ("OK")
+                                      .withAssociatedComponent (this),
+                                  nullptr);
+}
+
+bool MainComponent::saveLoops (const juce::File& parent)
+{
+    const auto signature = looper_.contentSignature();
     const auto tracks = looper_.exportTracks();
     const bool freeMode = mode_.getSelectedId() == 2; // zablokowane, dopóki istnieją loopy
 
@@ -430,7 +453,7 @@ void MainComponent::saveLoops (const juce::File& parent)
     if (saved.isEmpty())
     {
         saveLabel_.setText (pl ("Nie ma jeszcze gotowych loopów."), juce::dontSendNotification);
-        return;
+        return false;
     }
 
     auto* session = new juce::DynamicObject;
@@ -445,6 +468,9 @@ void MainComponent::saveLoops (const juce::File& parent)
     saveLabel_.setText (ok ? "Zapisano " + saved.joinIntoString (", ") + ":\n" + folder.getFileName()
                            : pl ("Nie udało się zapisać. Sprawdź miejsce na dysku i folder Muzyka."),
                         juce::dontSendNotification);
+    if (ok)
+        savedSignature_ = signature;
+    return ok;
 }
 
 void MainComponent::chooseSession()
@@ -544,6 +570,7 @@ juce::String MainComponent::openLoops (const juce::File& folder)
     const bool wasOpen = devices_.getCurrentAudioDevice() != nullptr;
     devices_.removeAudioCallback (this);
     looper_.importTracks (tracks);
+    savedSignature_ = looper_.contentSignature();
     if (wasOpen)
         devices_.addAudioCallback (this);
 

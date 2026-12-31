@@ -56,6 +56,10 @@ public:
     std::array<ExportedTrack, kNumTracks> exportTracks() const;
     bool hasFinishedLoop() const noexcept;
 
+    // Zmienia się, gdy przybędzie lub zniknie gotowy loop; stop/start jej nie zmienia.
+    using Signature = std::array<unsigned, kNumTracks>;
+    Signature contentSignature() const noexcept;
+
     // Zastępuje wszystkie kanały zapisaną sesją; bierze settings (tryb, tempo, metrum).
     // Kanały z playing = true ruszają od razu. Wołać tylko wtedy, gdy process() nie działa.
     void importTracks (const std::array<ExportedTrack, kNumTracks>& tracks);

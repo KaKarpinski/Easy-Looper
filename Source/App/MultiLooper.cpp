@@ -171,6 +171,14 @@ bool MultiLooper::hasFinishedLoop() const noexcept
     return std::any_of (tracks_.begin(), tracks_.end(), [] (const Track& t) { return t.ready.load(); });
 }
 
+MultiLooper::Signature MultiLooper::contentSignature() const noexcept
+{
+    Signature result {};
+    for (size_t i = 0; i < tracks_.size(); ++i)
+        result[i] = tracks_[i].ready.load() ? tracks_[i].generation.load() : 0u;
+    return result;
+}
+
 std::array<MultiLooper::ExportedTrack, MultiLooper::kNumTracks> MultiLooper::exportTracks() const
 {
     std::array<ExportedTrack, kNumTracks> result;

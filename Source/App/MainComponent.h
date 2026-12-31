@@ -44,7 +44,9 @@ private:
     void loadSettings();
     void saveSettings();
     void showAudioSettings();
-    void saveLoops (const juce::File& parent);
+    bool saveLoops (const juce::File& parent);
+    void saveAndReport();
+    void updateSaveButton();
     void chooseSession();
     juce::String openLoops (const juce::File& folder); // pusty = sukces, inaczej opis błędu
     static juce::File sessionsFolder();
@@ -75,6 +77,7 @@ private:
     juce::TextButton clearAll_ { juce::String::fromUTF8 ("Wyczyść wszystko") }, audio_ { "Ustawienia audio" },
                      save_ { "Zapisz loopy" }, open_ { juce::String::fromUTF8 ("Otwórz…") }, showSaved_ { juce::String::fromUTF8 ("Pokaż pliki") };
     std::unique_ptr<juce::FileChooser> chooser_;
+    MultiLooper::Signature savedSignature_ {}; // to, co jest już na dysku
     juce::Rectangle<int> beatArea_, meterArea_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
