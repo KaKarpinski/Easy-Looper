@@ -236,8 +236,8 @@ void MainComponent::updateLatency()
 
 void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
-    // Zmiana urządzenia kasuje loopy: mogła się zmienić częstotliwość próbkowania.
-    looper_.prepare (device->getCurrentSampleRate());
+    // Przełączenie np. ze słuchawek na głośniki nie może skasować loopów.
+    looper_.changeSampleRate (device->getCurrentSampleRate());
     mono_.setSize (1, juce::jmax (8192, device->getCurrentBufferSizeSamples()));
     reportedLatency_ = device->getInputLatencyInSamples() + device->getOutputLatencyInSamples();
 }

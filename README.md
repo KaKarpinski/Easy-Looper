@@ -21,7 +21,7 @@ open "build/EasyLooperApp_artefacts/Release/Easy Looper.app"
 - **Do metronomu**: pierwszy klik daje takt odliczania; start i koniec nagrania są wyrównane do taktu.
 - **Free**: pierwszy loop wyznacza długość, następne są jej wielokrotnością.
 - Tempo, metrum i tryb można zmienić, gdy wszystkie kanały są puste.
-- Loop ma maksymalnie 60 s. Loopy nie są zapisywane na dysk; ustawienia tak.
+- Loop ma maksymalnie 60 s. Loopy nie są zapisywane na dysk (znikają po zamknięciu aplikacji); ustawienia tak. Zmiana urządzenia audio zachowuje gotowe loopy.
 - Pedał: domyślnie CC 1 o wartościach 1–4 oraz CC 20–23 (tryb "Manufacturer Control"). Przycisk "MIDI: …" pod kanałem uczy innego komunikatu.
 - "Pomiń puszczenie": dla pedału, który wysyła ten sam komunikat przy naciśnięciu i puszczeniu.
 

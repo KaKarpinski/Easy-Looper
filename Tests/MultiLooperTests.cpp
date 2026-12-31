@@ -201,6 +201,53 @@ int main()
         expect (r.state (0) == S::Playing && r.state (1) == S::Stopped, "swap happens on the same sample");
     }
     {
+        // Zmiana urządzenia: A = 1 takt, B = 2 takty, sinus o pełnej liczbie okresów na takt.
+        Rig r;
+        const Signal sine = [] (long t) { return 0.3f * std::sin ((float) (t % 2000) * 6.2831853f * 20.0f / 2000.0f); };
+        r.press (0);
+        r.runTo (3900, sine);
+        r.press (0);
+        r.runTo (5900, sine);
+        r.press (1);
+        r.runTo (9900, sine);
+        r.press (1);
+        r.runTo (12500, sine);
+        const auto before = r.out;
+        r.looper.changeSampleRate (1000.0);
+        r.runTo (14500);
+        bool same = true;
+        for (size_t t = 12500; t < 14000; ++t)
+            same = same && std::fabs (r.out[t] - before[t - 2000]) < 1.0e-5f;
+        expect (same && r.state (0) == S::Playing && r.state (1) == S::Playing, "same-rate device change keeps loops playing");
+
+        r.looper.changeSampleRate (1470.0); // proporcja 44,1 -> 64,8 kHz
+        expect (r.looper.getLength (0) == 2940 && r.looper.getLength (1) == 5880, "lengths follow the new rate");
+        const size_t from = r.out.size();
+        r.runTo (r.t + 2940);
+        float worst = 0.0f;
+        for (int i = 0; i < 2900; ++i) // faza zachowana: 500 próbek w takcie, w starej skali
+        {
+            const double old = 500.0 + i / 1.47;
+            const float ideal = 0.6f * (float) std::sin (old * 6.283185307179586 * 20.0 / 2000.0);
+            worst = std::max (worst, std::fabs (r.out[from + (size_t) i] - ideal));
+        }
+        expect (worst < 0.01f, "resampled loops keep pitch, level and phase");
+
+        r.looper.changeSampleRate (1000.0);
+        expect (r.looper.getLength (0) == 2000 && r.looper.getLength (1) == 4000, "going back restores the original length");
+        r.press (0);
+        r.runTo (r.t + 4001);
+        expect (r.state (0) == S::Stopped && r.state (1) == S::Playing, "prepared stop still works after the change");
+        r.press (2);
+        r.runTo (r.t + 2001);
+        expect (r.state (2) == S::Recording, "recording works after the change");
+        r.looper.changeSampleRate (1470.0);
+        expect (r.state (2) == S::Empty && r.state (1) == S::Playing, "only the unfinished take is dropped");
+        r.looper.clearAll();
+        r.runTo (r.t + 1);
+        expect (! r.looper.isRunning(), "clear all still works");
+    }
+    {
         Rig r (false, 5.0);
         r.press (0);
         r.runTo (7000);

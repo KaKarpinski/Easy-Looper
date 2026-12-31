@@ -30,6 +30,12 @@ public:
     Settings settings;
 
     void prepare (double sampleRate, double maxSeconds = 60.0);
+
+    // Zmiana urządzenia audio: zachowuje gotowe loopy, w razie potrzeby przelicza je na nową
+    // częstotliwość. Wołać tylko wtedy, gdy process() nie działa. Niedokończone nagrania przepadają
+    // wyłącznie przy zmianie częstotliwości.
+    void changeSampleRate (double sampleRate);
+
     void process (const float* input, float* output, int numSamples) noexcept;
 
     // Można wołać z dowolnego wątku.
@@ -52,6 +58,8 @@ private:
     struct Track
     {
         std::vector<float> data;
+        std::vector<float> source; // oryginał sprzed przeliczenia, żeby kolejne zmiany nie psuły jakości
+        double sourceRate = 0.0;   // 0 = brak oryginału, data jest oryginałem
         std::atomic<State> state { State::Empty };
         std::atomic<float> progress { 0.0f };
         std::atomic<int> length { 0 };
@@ -80,6 +88,7 @@ private:
     float metronome() noexcept;
 
     double sampleRate_ = 48000.0;
+    double maxSeconds_ = 60.0;
     int maxLength_ = 0;
     int fade_ = 0;
     std::array<Track, kNumTracks> tracks_;
