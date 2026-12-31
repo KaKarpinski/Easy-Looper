@@ -1,0 +1,306 @@
+#include "LooperCore.h"
+
+namespace
+{
+    juce::String pl (const char* text) { return juce::String::fromUTF8 (text); }
+}
+
+LooperCore::LooperCore()
+{
+    looper.prepare (48000.0);
+    startTimer (500);
+}
+
+LooperCore::~LooperCore()
+{
+    stopTimer();
+    inputs_.clear();
+}
+
+void LooperCore::updateLatency()
+{
+    const int extra = juce::roundToInt (latencyMs.load() * 0.001 * looper.getSampleRate());
+    looper.settings.latencySamples = juce::jmax (0, reportedLatency.load() + extra);
+}
+
+juce::StringArray LooperCore::midiNames() const
+{
+    juce::StringArray names;
+    for (const auto& input : inputs_)
+        names.add (input->getName());
+    return names;
+}
+
+juce::String LooperCore::lastMidi() const
+{
+    const juce::ScopedLock lock (lock_);
+    return lastMidi_;
+}
+
+PadMapper::Pad LooperCore::getPad (int index) const
+{
+    const juce::ScopedLock lock (lock_);
+    return mapper_.pads[(size_t) index];
+}
+
+int LooperCore::learningPad() const
+{
+    const juce::ScopedLock lock (lock_);
+    return mapper_.learning;
+}
+
+void LooperCore::toggleLearn (int index)
+{
+    const juce::ScopedLock lock (lock_);
+    mapper_.learn (mapper_.learning == index ? -1 : index);
+}
+
+void LooperCore::setSendsRelease (int index, bool shouldSkip)
+{
+    const juce::ScopedLock lock (lock_);
+    auto& pad = mapper_.pads[(size_t) index];
+    pad.sendsRelease = shouldSkip;
+    pad.down = false;
+}
+
+void LooperCore::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& midi)
+{
+    const int size = midi.getRawDataSize();
+    if (size < 2 || size > 3)
+        return;
+
+    const auto* raw = midi.getRawData();
+    const int value = size > 2 ? raw[2] : 0;
+
+    // Liczy się chwila odebrania: znaczniki czasu z Chocolate po BT bywają stare o kilkanaście sekund.
+    const juce::ScopedLock lock (lock_);
+    if (const auto pad = mapper_.process (raw[0], raw[1], value, juce::Time::getMillisecondCounterHiRes()))
+        looper.press (*pad);
+
+    lastMidi_ = midi.getDescription();
+}
+
+void LooperCore::timerCallback()
+{
+    if (! midiEnabled_)
+        return;
+
+    const auto available = juce::MidiInput::getAvailableDevices();
+
+    std::erase_if (inputs_, [&] (const auto& input) { return ! available.contains (input->getDeviceInfo()); });
+
+    for (const auto& info : available)
+    {
+        const bool open = std::any_of (inputs_.begin(), inputs_.end(),
+                                       [&] (const auto& existing) { return existing->getIdentifier() == info.identifier; });
+        if (! open)
+            if (auto input = juce::MidiInput::openDevice (info.identifier, this))
+            {
+                input->start();
+                inputs_.push_back (std::move (input));
+            }
+    }
+}
+
+juce::PropertiesFile::Options LooperCore::propertiesOptions (const juce::String& name)
+{
+    juce::PropertiesFile::Options options;
+    options.applicationName = name;
+    options.filenameSuffix = "settings";
+    options.osxLibrarySubFolder = "Application Support";
+    return options;
+}
+
+void LooperCore::loadHardware (juce::PropertiesFile& p)
+{
+    latencyMs = p.getDoubleValue ("latencyMs", 0.0);
+    stereoInput = p.getBoolValue ("stereoInput", false);
+
+    const juce::ScopedLock lock (lock_);
+    for (int i = 0; i < PadMapper::kNumPads; ++i)
+    {
+        const auto parts = juce::StringArray::fromTokens (p.getValue ("pad" + juce::String (i)), " ", {});
+        if (parts.size() == 4)
+        {
+            auto& pad = mapper_.pads[(size_t) i];
+            pad.binding = { parts[0].getIntValue(), parts[1].getIntValue(), parts[2].getIntValue() };
+            pad.sendsRelease = parts[3].getIntValue() != 0;
+        }
+    }
+}
+
+void LooperCore::saveHardware (juce::PropertiesFile& p) const
+{
+    p.setValue ("latencyMs", latencyMs.load());
+    p.setValue ("stereoInput", stereoInput.load());
+
+    for (int i = 0; i < PadMapper::kNumPads; ++i)
+    {
+        const auto pad = getPad (i);
+        p.setValue ("pad" + juce::String (i),
+                    juce::String (pad.binding.status) + " " + juce::String (pad.binding.number) + " "
+                        + juce::String (pad.binding.value) + " " + juce::String (pad.sendsRelease ? 1 : 0));
+    }
+}
+
+juce::File LooperCore::sessionsFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Easy Looper");
+}
+
+bool LooperCore::saveLoops (const juce::File& parent)
+{
+    const auto signature = looper.contentSignature();
+    const auto tracks = looper.exportTracks();
+    const auto grid = looper.getGrid();
+
+    auto name = juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H.%M.%S");
+    if (! grid.free)
+        name << " " << juce::String (juce::roundToInt (grid.bpm * 10.0) / 10.0) << " BPM";
+    const auto folder = parent.getNonexistentChildFile (name, "", true);
+
+    juce::StringArray saved;
+    juce::Array<juce::var> list;
+    bool ok = true;
+
+    for (int i = 0; i < MultiLooper::kNumTracks && ok; ++i)
+    {
+        const auto& track = tracks[(size_t) i];
+        if (track.audio.empty())
+            continue;
+
+        const int length = (int) track.audio.size();
+        const bool stereo = std::any_of (track.audio.begin(), track.audio.end(), [] (const Frame& f) { return std::abs (f.l - f.r) > 0.0f; });
+        juce::AudioBuffer<float> buffer (stereo ? 2 : 1, length);
+        for (int s = 0; s < length; ++s)
+        {
+            buffer.setSample (0, s, track.audio[(size_t) s].l);
+            if (stereo)
+                buffer.setSample (1, s, track.audio[(size_t) s].r);
+        }
+
+        ok = folder.createDirectory().wasOk();
+        const auto letter = juce::String::charToString ((juce::juce_wchar) ('A' + i));
+        const auto file = folder.getChildFile (letter + ".wav");
+        auto fileStream = std::make_unique<juce::FileOutputStream> (file);
+
+        if (ok && (ok = fileStream->openedOk()))
+        {
+            // 32-bit float: głośne nagrania nie są obcinane.
+            auto* raw = fileStream.get(); // własność przejmuje writer
+            std::unique_ptr<juce::OutputStream> stream = std::move (fileStream);
+            const auto options = juce::AudioFormatWriterOptions()
+                                     .withSampleRate (track.sampleRate)
+                                     .withNumChannels (buffer.getNumChannels())
+                                     .withBitsPerSample (32)
+                                     .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint);
+            const auto writer = juce::WavAudioFormat().createWriterFor (stream, options);
+            ok = writer != nullptr && writer->writeFromAudioSampleBuffer (buffer, 0, length)
+              && writer->flush() && raw->getStatus().wasOk();
+        }
+
+        auto* info = new juce::DynamicObject;
+        info->setProperty ("track", letter);
+        info->setProperty ("file", file.getFileName());
+        info->setProperty ("units", track.units);
+        info->setProperty ("playing", track.playing);
+        list.add (info);
+        saved.add (letter);
+    }
+
+    if (saved.isEmpty())
+    {
+        message = pl ("Nie ma jeszcze gotowych loopów.");
+        return false;
+    }
+
+    auto* session = new juce::DynamicObject;
+    const juce::var root (session);
+    session->setProperty ("version", 1);
+    session->setProperty ("mode", grid.free ? "free" : "metronome");
+    session->setProperty ("bpm", grid.bpm);
+    session->setProperty ("beatsPerBar", grid.beats);
+    session->setProperty ("beatUnit", grid.beatUnit);
+    session->setProperty ("tracks", list);
+    ok = ok && folder.getChildFile ("session.json").replaceWithText (juce::JSON::toString (root));
+
+    message = ok ? "Zapisano " + saved.joinIntoString (", ") + ":\n" + folder.getFileName()
+                 : pl ("Nie udało się zapisać. Sprawdź miejsce na dysku i folder Muzyka.");
+    if (ok)
+        savedSignature_ = signature;
+    return ok;
+}
+
+// Najpierw sprawdzamy całą sesję, a dopiero potem ruszamy obecne loopy.
+bool LooperCore::openLoops (const juce::File& folder)
+{
+    const auto fail = [this] (const juce::String& reason) { message = reason; return false; };
+
+    const auto root = juce::JSON::parse (folder.getChildFile ("session.json"));
+    const auto* list = root["tracks"].getArray();
+    if (list == nullptr || list->isEmpty())
+        return fail (pl ("W tym folderze nie ma zapisanej sesji."));
+    if ((int) root["version"] != 1)
+        return fail (pl ("Ta sesja pochodzi z nowszej wersji aplikacji."));
+
+    const bool freeMode = root["mode"].toString() == "free";
+    const double bpm = root["bpm"];
+    const int beats = root["beatsPerBar"];
+    const int beatUnit = root.hasProperty ("beatUnit") ? (int) root["beatUnit"] : 4;
+    if (! freeMode && (bpm < 20.0 || bpm > 500.0 || beats < 1 || beats > 32 || beatUnit < 1 || beatUnit > 32))
+        return fail (pl ("Plik session.json jest uszkodzony."));
+
+    std::array<MultiLooper::ExportedTrack, MultiLooper::kNumTracks> tracks;
+    double unitSeconds = freeMode ? 0.0 : 60.0 / bpm * beats * 4.0 / beatUnit;
+    juce::WavAudioFormat wav;
+
+    for (const auto& info : *list)
+    {
+        const auto letter = info["track"].toString();
+        const int index = letter.length() == 1 ? (int) letter[0] - 'A' : -1;
+        const int units = info["units"];
+        const auto name = info["file"].toString();
+        if (index < 0 || index >= MultiLooper::kNumTracks || units < 1 || name != juce::File::createLegalFileName (name))
+            return fail (pl ("Plik session.json jest uszkodzony."));
+
+        auto stream = folder.getChildFile (name).createInputStream();
+        std::unique_ptr<juce::AudioFormatReader> reader (stream != nullptr ? wav.createReaderFor (stream.release(), true) : nullptr);
+        if (reader == nullptr || reader->sampleRate <= 0.0 || reader->lengthInSamples <= 0)
+            return fail (pl ("Brakuje pliku lub nie da się go odczytać: ") + name);
+
+        const double seconds = (double) reader->lengthInSamples / reader->sampleRate;
+        if (unitSeconds <= 0.0)
+            unitSeconds = seconds / units;
+        if (seconds > 61.0 || std::abs (seconds - units * unitSeconds) > 0.01)
+            return fail (pl ("Długość pliku nie zgadza się z sesją: ") + name);
+
+        juce::AudioBuffer<float> buffer (2, (int) reader->lengthInSamples);
+        if (! reader->read (&buffer, 0, buffer.getNumSamples(), 0, true, true)) // mono trafia do obu kanałów
+            return fail (pl ("Nie da się odczytać pliku: ") + name);
+
+        auto& track = tracks[(size_t) index];
+        track.audio.resize ((size_t) buffer.getNumSamples());
+        for (int s = 0; s < buffer.getNumSamples(); ++s)
+            track.audio[(size_t) s] = { buffer.getSample (0, s), buffer.getSample (1, s) };
+        track.sampleRate = reader->sampleRate;
+        track.units = units;
+        track.playing = info["playing"];
+    }
+
+    withAudioStopped ([&]
+    {
+        // Razem z importem: w pluginie process() nadpisuje tempo wartością z DAW.
+        auto& settings = looper.settings;
+        settings.freeMode = freeMode;
+        if (! freeMode)
+        {
+            settings.bpm = bpm;
+            settings.beatsPerBar = beats;
+            settings.beatUnit = beatUnit;
+        }
+        looper.importTracks (tracks);
+    });
+    savedSignature_ = looper.contentSignature();
+    message = "Otwarto:\n" + folder.getFileName();
+    return true;
+}

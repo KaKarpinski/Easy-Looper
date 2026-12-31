@@ -1,6 +1,6 @@
 cmake_minimum_required (VERSION 3.22)
 
-project (EasyLooper VERSION 0.1.0 LANGUAGES C CXX)
+project (EasyLooper VERSION 0.2.0 LANGUAGES C CXX)
 
 set (CMAKE_CXX_STANDARD 20)
 set (CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,7 +23,7 @@ juce_add_plugin (EasyLooper
     COMPANY_NAME "Kamil Karpinski"
     BUNDLE_ID "com.kamikarpinski.easylooper"
     IS_SYNTH FALSE
-    NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
@@ -34,19 +34,14 @@ juce_add_plugin (EasyLooper
     PRODUCT_NAME "Easy Looper"
 )
 
-target_sources (EasyLooper
-    PRIVATE
-        Source/Looper.cpp
-        Source/Looper.h
-        Source/MidiMapper.cpp
-        Source/MidiMapper.h
-        Source/PluginProcessor.cpp
-        Source/PluginProcessor.h
-        Source/PluginEditor.cpp
-        Source/PluginEditor.h
+set (LOOPER_SHARED
+    Source/Engine/MultiLooper.cpp
+    Source/Shared/LooperCore.cpp
+    Source/Shared/LooperPanel.cpp
 )
 
-target_include_directories (EasyLooper PRIVATE Source)
+target_sources (EasyLooper PRIVATE Source/Plugin/Processor.cpp ${LOOPER_SHARED})
+target_include_directories (EasyLooper PRIVATE Source/Engine Source/Shared)
 
 target_compile_definitions (EasyLooper
     PUBLIC
@@ -66,17 +61,7 @@ target_link_libraries (EasyLooper
         juce::juce_recommended_warning_flags
 )
 
-add_executable (EasyLooperTests
-    Tests/LooperTests.cpp
-    Source/Looper.cpp
-    Source/MidiMapper.cpp
-)
-
-target_include_directories (EasyLooperTests PRIVATE Source)
-target_compile_features (EasyLooperTests PRIVATE cxx_std_20)
-
 enable_testing()
-add_test (NAME EasyLooperTests COMMAND EasyLooperTests)
 
 # Samodzielna aplikacja: 4 kanały, metronom, MIDI bezpośrednio z CoreMIDI.
 juce_add_gui_app (EasyLooperApp
@@ -91,8 +76,9 @@ target_sources (EasyLooperApp
     PRIVATE
         Source/App/Main.cpp
         Source/App/MainComponent.cpp
-        Source/App/MultiLooper.cpp
+        ${LOOPER_SHARED}
 )
+target_include_directories (EasyLooperApp PRIVATE Source/Engine Source/Shared)
 
 target_compile_definitions (EasyLooperApp
     PRIVATE
@@ -108,6 +94,6 @@ target_link_libraries (EasyLooperApp
         juce::juce_recommended_warning_flags
 )
 
-add_executable (MultiLooperTests Tests/MultiLooperTests.cpp Source/App/MultiLooper.cpp)
-target_include_directories (MultiLooperTests PRIVATE Source/App)
+add_executable (MultiLooperTests Tests/MultiLooperTests.cpp Source/Engine/MultiLooper.cpp)
+target_include_directories (MultiLooperTests PRIVATE Source/Engine)
 add_test (NAME MultiLooperTests COMMAND MultiLooperTests)

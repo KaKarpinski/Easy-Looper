@@ -6,7 +6,16 @@
 #include <cstdint>
 #include <vector>
 
-// Cztery niezależne kanały (mono) na wspólnym zegarze.
+struct Frame
+{
+    float l = 0.0f, r = 0.0f;
+
+    Frame operator+ (Frame o) const noexcept { return { l + o.l, r + o.r }; }
+    Frame operator* (float g) const noexcept { return { l * g, r * g }; }
+    bool operator== (const Frame&) const = default;
+};
+
+// Cztery niezależne kanały (stereo) na wspólnym zegarze.
 // Tryb Click: jednostką jest takt metronomu. Tryb Free: jednostką jest długość pierwszego loopa.
 class MultiLooper
 {
@@ -20,11 +29,13 @@ public:
         std::atomic<bool> freeMode { false };
         std::atomic<double> bpm { 100.0 };
         std::atomic<int> beatsPerBar { 4 };
+        std::atomic<int> beatUnit { 4 };         // mianownik metrum
         std::atomic<bool> clickOn { true };
         std::atomic<float> clickLevel { 0.4f };
         std::atomic<float> loopLevel { 1.0f };
         std::atomic<bool> monitor { false };
         std::atomic<int> latencySamples { 0 }; // wejście + wyjście
+        std::atomic<bool> limitOutput { true };
     };
 
     Settings settings;
@@ -36,7 +47,12 @@ public:
     // wyłącznie przy zmianie częstotliwości.
     void changeSampleRate (double sampleRate);
 
-    void process (const float* input, float* output, int numSamples) noexcept;
+    void process (const float* inL, const float* inR, float* outL, float* outR, int numSamples) noexcept;
+    void process (const float* input, float* output, int numSamples) noexcept { process (input, input, output, output, numSamples); }
+
+    // Tylko w pluginie, przed każdym process(): transport DAW na początku bloku.
+    // Loopy stają razem z DAW i ruszają od początku okrążenia, gdy DAW rusza.
+    void setHost (bool playing, double samplesSinceBar) noexcept;
 
     // Można wołać z dowolnego wątku.
     void press (int track) noexcept;
@@ -45,7 +61,7 @@ public:
 
     struct ExportedTrack
     {
-        std::vector<float> audio; // puste = kanał bez gotowego loopa
+        std::vector<Frame> audio; // puste = kanał bez gotowego loopa
         double sampleRate = 0.0;
         int units = 0;            // długość w taktach (Free: w długościach pierwszego loopa)
         bool playing = false;
@@ -61,14 +77,20 @@ public:
     Signature contentSignature() const noexcept;
 
     // Zastępuje wszystkie kanały zapisaną sesją; bierze settings (tryb, tempo, metrum).
-    // Kanały z playing = true ruszają od razu. Wołać tylko wtedy, gdy process() nie działa.
-    void importTracks (const std::array<ExportedTrack, kNumTracks>& tracks);
+    // Kanały z playing = true ruszają od razu albo, przy startNow = false, razem z DAW.
+    // Wołać tylko wtedy, gdy process() nie działa.
+    void importTracks (const std::array<ExportedTrack, kNumTracks>& tracks, bool startNow = true);
+
+    // Tempo i metrum, w których nagrano obecne loopy (ustawienia mogły się już zmienić w DAW).
+    struct Grid { bool free = false; double bpm = 0.0; int beats = 4, beatUnit = 4; };
+    Grid getGrid() const noexcept { return { free_.load(), gridBpm_.load(), beats_.load(), gridBeatUnit_.load() }; }
 
     State getState (int track) const noexcept { return tracks_[(size_t) track].state.load(); }
     float getProgress (int track) const noexcept { return tracks_[(size_t) track].progress.load(); }
     int getLength (int track) const noexcept { return tracks_[(size_t) track].length.load(); }
     double getUnits (int track) const noexcept;
     bool isRunning() const noexcept { return running_.load(); }
+    bool isHeld (int track) const noexcept { return tracks_[(size_t) track].held.load(); } // czeka na start DAW
     int getBeat() const noexcept { return beat_.load(); } // 0 = stoi, inaczej 1..n
     double getSampleRate() const noexcept { return sampleRate_; }
 
@@ -78,8 +100,8 @@ private:
 
     struct Track
     {
-        std::vector<float> data;
-        std::vector<float> source; // oryginał sprzed przeliczenia, żeby kolejne zmiany nie psuły jakości
+        std::vector<Frame> data;
+        std::vector<Frame> source; // oryginał sprzed przeliczenia, żeby kolejne zmiany nie psuły jakości
         double sourceRate = 0.0;   // 0 = brak oryginału, data jest oryginałem
         std::atomic<State> state { State::Empty };
         std::atomic<float> progress { 0.0f };
@@ -87,6 +109,7 @@ private:
         std::atomic<int> presses { 0 };
         std::atomic<bool> clearRequest { false };
 
+        std::atomic<bool> held { false };
         std::atomic<bool> ready { false };     // nagranie kompletne, data już się nie zmienia
         std::atomic<unsigned> generation { 0 };
         std::atomic<int> startUnits { 0 };     // start względem początku siatki
@@ -108,6 +131,14 @@ private:
     void stopIfAllEmpty() noexcept;
     bool anyAudible() const noexcept;
     Pos nextLap() const noexcept;
+    const Track* longestPlaying() const noexcept;
+    bool isRecording() const noexcept;
+    double barLength() const noexcept;
+    void latchGrid() noexcept;
+    void shiftAll (Pos distance) noexcept;
+    void hostStarted() noexcept;
+    void hostStopped() noexcept;
+    void followHost() noexcept;
     Pos quantise (Pos position, Pos grace) const noexcept;
     void capture (Track&) noexcept;
     float metronome() noexcept;
@@ -117,13 +148,19 @@ private:
     int maxLength_ = 0;
     int fade_ = 0;
     std::array<Track, kNumTracks> tracks_;
-    std::vector<float> ring_;
+    std::vector<Frame> ring_;
 
     Pos now_ = 0;
     Pos origin_ = 0;
     std::atomic<Pos> unit_ { 0 };
-    bool free_ = false;
-    int beats_ = 4;
+    std::atomic<bool> free_ { false };
+    std::atomic<int> beats_ { 4 }, gridBeatUnit_ { 4 };
+    std::atomic<double> gridBpm_ { 0.0 };
+
+    bool hostPlaying_ = false;
+    Pos hostSinceBar_ = 0;
+    Pos hostError_ = 0;
+    int hostErrorBlocks_ = 0;
     std::atomic<bool> running_ { false };
     std::atomic<bool> clearAll_ { false };
     std::atomic<int> beat_ { 0 };

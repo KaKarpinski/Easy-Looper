@@ -5,7 +5,7 @@
 namespace
 {
     // Interpolacja sinc z oknem Hanna. Loop jest kołowy, więc szew pozostaje ciągły.
-    std::vector<float> resampleLoop (const std::vector<float>& in, int outLength)
+    std::vector<Frame> resampleLoop (const std::vector<Frame>& in, int outLength)
     {
         constexpr int crossings = 16, steps = 512;
         constexpr double pi = 3.14159265358979323846;
@@ -26,13 +26,13 @@ namespace
         const double step = (double) n / outLength;
         const double cutoff = std::min (1.0, 1.0 / step);
         const double reach = crossings / cutoff;
-        std::vector<float> out ((size_t) outLength);
+        std::vector<Frame> out ((size_t) outLength);
 
         for (int i = 0; i < outLength; ++i)
         {
             const double centre = i * step;
             const auto last = (std::int64_t) std::floor (centre + reach);
-            double sum = 0.0, weights = 0.0;
+            double left = 0.0, right = 0.0, weights = 0.0;
 
             for (auto k = (std::int64_t) std::ceil (centre - reach); k <= last; ++k)
             {
@@ -42,11 +42,13 @@ namespace
                     continue;
                 const double fraction = x - (double) index;
                 const double w = table[index] + fraction * (table[index + 1] - table[index]);
-                sum += w * in[(size_t) (((k % n) + n) % n)];
+                const auto& frame = in[(size_t) (((k % n) + n) % n)];
+                left += w * frame.l;
+                right += w * frame.r;
                 weights += w;
             }
 
-            out[(size_t) i] = (float) (sum / weights);
+            out[(size_t) i] = { (float) (left / weights), (float) (right / weights) };
         }
 
         return out;
@@ -59,12 +61,12 @@ void MultiLooper::prepare (double sampleRate, double maxSeconds)
     maxSeconds_ = maxSeconds;
     maxLength_ = (int) (sampleRate_ * maxSeconds);
     fade_ = (int) (sampleRate_ * 0.005);
-    ring_.assign ((size_t) kRing, 0.0f);
+    ring_.assign ((size_t) kRing, Frame());
     now_ = 0;
 
     for (auto& t : tracks_)
     {
-        t.data.assign ((size_t) (maxLength_ + fade_), 0.0f);
+        t.data.assign ((size_t) (maxLength_ + fade_), Frame());
         t.presses.store (0);
         t.clearRequest.store (false);
         clearTrack (t);
@@ -94,7 +96,7 @@ void MultiLooper::changeSampleRate (double newRate)
     sampleRate_ = newRate;
     maxLength_ = (int) (newRate * maxSeconds_);
     fade_ = (int) (newRate * 0.005);
-    std::fill (ring_.begin(), ring_.end(), 0.0f);
+    std::fill (ring_.begin(), ring_.end(), Frame());
     origin_ = now_ - std::llround ((double) (now_ - oldOrigin) * ratio);
     lastBeat_ = -1000000;
 
@@ -114,7 +116,7 @@ void MultiLooper::changeSampleRate (double newRate)
         if (! finished)
         {
             clearTrack (t);
-            t.data.assign ((size_t) (maxLength_ + fade_), 0.0f);
+            t.data.assign ((size_t) (maxLength_ + fade_), Frame());
             continue;
         }
 
@@ -123,7 +125,7 @@ void MultiLooper::changeSampleRate (double newRate)
         if (t.sourceRate <= 0.0)
         {
             if (t.written < oldLength)
-                std::fill (t.data.begin() + t.written, t.data.begin() + oldLength, 0.0f);
+                std::fill (t.data.begin() + t.written, t.data.begin() + oldLength, Frame());
             t.source.assign (t.data.begin(), t.data.begin() + oldLength);
             t.sourceRate = oldRate;
         }
@@ -131,7 +133,7 @@ void MultiLooper::changeSampleRate (double newRate)
         const int newLength = (int) (units (oldLength) * newUnit);
         const bool original = std::fabs (newRate - t.sourceRate) < 0.5 && newLength == (int) t.source.size();
         auto converted = original ? t.source : resampleLoop (t.source, newLength);
-        converted.resize ((size_t) (std::max (maxLength_, newLength) + fade_), 0.0f);
+        converted.resize ((size_t) (std::max (maxLength_, newLength) + fade_));
         t.data = std::move (converted);
 
         t.length.store (newLength);
@@ -203,7 +205,7 @@ std::array<MultiLooper::ExportedTrack, MultiLooper::kNumTracks> MultiLooper::exp
         const auto& from = useSource ? t.source : t.data;
         e.sampleRate = useSource ? t.sourceRate : sampleRate_;
         e.units = (int) std::llround ((double) length / (double) unit);
-        e.playing = state == State::Playing || state == State::Stopping;
+        e.playing = state == State::Playing || state == State::Stopping || t.held.load();
         e.audio.assign (from.begin(), useSource ? from.end() : from.begin() + length);
         starts[i] = t.startUnits.load();
 
@@ -231,7 +233,7 @@ std::array<MultiLooper::ExportedTrack, MultiLooper::kNumTracks> MultiLooper::exp
     return result;
 }
 
-void MultiLooper::importTracks (const std::array<ExportedTrack, kNumTracks>& imported)
+void MultiLooper::importTracks (const std::array<ExportedTrack, kNumTracks>& imported, bool startNow)
 {
     if (ring_.empty())
         return;
@@ -249,14 +251,10 @@ void MultiLooper::importTracks (const std::array<ExportedTrack, kNumTracks>& imp
     if (first == imported.end())
         return;
 
-    free_ = settings.freeMode.load();
-    beats_ = std::clamp (settings.beatsPerBar.load(), 1, 16);
-    const double unit = free_
-        ? (double) first->audio.size() / first->units * sampleRate_ / first->sampleRate
-        : sampleRate_ * 60.0 / std::clamp (settings.bpm.load(), 40.0, 240.0) * beats_;
+    latchGrid();
+    const double unit = (double) first->audio.size() / first->units * sampleRate_ / first->sampleRate;
     unit_.store (std::max<Pos> (1, std::llround (unit)));
     origin_ = now_;
-    lastBeat_ = -1000000;
 
     for (size_t i = 0; i < imported.size(); ++i)
     {
@@ -269,7 +267,7 @@ void MultiLooper::importTracks (const std::array<ExportedTrack, kNumTracks>& imp
         const bool exact = length == (int) e.audio.size() && std::fabs (e.sampleRate - sampleRate_) < 0.5;
 
         auto data = exact ? e.audio : resampleLoop (e.audio, length);
-        data.resize ((size_t) (std::max (maxLength_, length) + fade_), 0.0f);
+        data.resize ((size_t) (std::max (maxLength_, length) + fade_));
         t.data = std::move (data);
         if (! exact)
             t.source = e.audio;
@@ -281,7 +279,8 @@ void MultiLooper::importTracks (const std::array<ExportedTrack, kNumTracks>& imp
         t.written = length;
         t.blended = true;
         t.ready.store (true);
-        t.state.store (e.playing ? State::Playing : State::Stopped);
+        t.held.store (e.playing && ! startNow);
+        t.state.store (e.playing && startNow ? State::Playing : State::Stopped);
     }
 
     running_.store (true);
@@ -290,6 +289,7 @@ void MultiLooper::importTracks (const std::array<ExportedTrack, kNumTracks>& imp
 void MultiLooper::clearTrack (Track& t) noexcept
 {
     t.state.store (State::Empty);
+    t.held.store (false);
     t.ready.store (false);
     t.generation.fetch_add (1);
     t.progress.store (0.0f);
@@ -336,9 +336,7 @@ MultiLooper::Pos MultiLooper::quantise (Pos position, Pos grace) const noexcept
     return origin_ + (relative - previous <= grace ? previous : previous + unit);
 }
 
-// Najbliższy początek okrążenia najdłuższego grającego loopa. Wspólny dla wszystkich kanałów,
-// więc przygotowane zmiany wchodzą razem także przy loopach różnej długości.
-MultiLooper::Pos MultiLooper::nextLap() const noexcept
+const MultiLooper::Track* MultiLooper::longestPlaying() const noexcept
 {
     const Track* longest = nullptr;
 
@@ -350,7 +348,135 @@ MultiLooper::Pos MultiLooper::nextLap() const noexcept
             longest = &t;
     }
 
-    if (longest != nullptr)
+    return longest;
+}
+
+bool MultiLooper::isRecording() const noexcept
+{
+    return std::any_of (tracks_.begin(), tracks_.end(), [] (const Track& t)
+    {
+        const auto s = t.state.load();
+        return s == State::Armed || s == State::Recording || s == State::Closing;
+    });
+}
+
+double MultiLooper::barLength() const noexcept
+{
+    return sampleRate_ * 60.0 / std::clamp (settings.bpm.load(), 20.0, 500.0)
+         * std::clamp (settings.beatsPerBar.load(), 1, 32) * 4.0 / std::clamp (settings.beatUnit.load(), 1, 32);
+}
+
+void MultiLooper::latchGrid() noexcept
+{
+    free_.store (settings.freeMode.load());
+    beats_.store (std::clamp (settings.beatsPerBar.load(), 1, 32));
+    gridBeatUnit_.store (std::clamp (settings.beatUnit.load(), 1, 32));
+    gridBpm_.store (std::clamp (settings.bpm.load(), 20.0, 500.0));
+    lastBeat_ = -1000000;
+    hostErrorBlocks_ = 0;
+}
+
+void MultiLooper::shiftAll (Pos distance) noexcept
+{
+    origin_ += distance;
+    for (auto& t : tracks_)
+        t.start += distance;
+    lastBeat_ = -1000000;
+}
+
+void MultiLooper::hostStopped() noexcept
+{
+    for (auto& t : tracks_)
+    {
+        const auto s = t.state.load();
+        if (s == State::Playing || s == State::Starting)
+        {
+            t.held.store (true);
+            t.state.store (State::Stopped);
+        }
+        else if (s == State::Stopping)
+        {
+            t.state.store (State::Stopped);
+        }
+    }
+}
+
+void MultiLooper::hostStarted() noexcept
+{
+    for (auto& t : tracks_)
+        if (t.held.exchange (false))
+        {
+            t.gain = 0.0f;
+            t.state.store (State::Playing);
+        }
+
+    const auto* longest = longestPlaying();
+    if (longest == nullptr || isRecording()) // siatki trwającego nagrania nie wolno ruszyć
+        return;
+
+    const Pos length = longest->length.load();
+    const Pos barStart = now_ - (free_ ? 0 : hostSinceBar_);
+    shiftAll ((((barStart - longest->start) % length) + length) % length);
+
+    const Pos lap = nextLap();
+    for (auto& t : tracks_)
+    {
+        t.gain = 0.0f;
+        t.switchAt = lap;
+    }
+}
+
+// Skok w projekcie albo narastające zaokrąglenia: dosuwa siatkę do taktu DAW.
+void MultiLooper::followHost() noexcept
+{
+    const Pos unit = unit_.load();
+
+    if (! running_.load() || free_ || unit == 0 || isRecording() || std::fabs (barLength() - (double) unit) > 2.0)
+    {
+        hostErrorBlocks_ = 0;
+        return;
+    }
+
+    Pos error = (((now_ - origin_ - hostSinceBar_) % unit) + unit) % unit;
+    if (error > unit / 2)
+        error -= unit;
+
+    const Pos tolerance = (Pos) (0.01 * sampleRate_);
+    const bool steady = hostErrorBlocks_ > 0 && std::abs (error - hostError_) <= tolerance / 2;
+    hostError_ = error;
+    hostErrorBlocks_ = std::abs (error) <= tolerance ? 0 : (steady ? hostErrorBlocks_ + 1 : 1);
+
+    if (hostErrorBlocks_ < 4) // pojedynczy niedokładny odczyt pozycji to jeszcze nie skok
+        return;
+
+    hostErrorBlocks_ = 0;
+    shiftAll (error);
+    for (auto& t : tracks_)
+    {
+        t.gain = 0.0f;
+        t.switchAt += error;
+    }
+}
+
+void MultiLooper::setHost (bool playing, double samplesSinceBar) noexcept
+{
+    const bool was = hostPlaying_;
+    hostPlaying_ = playing;
+    hostSinceBar_ = std::max<Pos> (0, std::llround (samplesSinceBar));
+
+    if (playing && ! was)
+        hostStarted();
+    else if (was && ! playing)
+        hostStopped();
+    else if (playing)
+        followHost();
+}
+
+// Najbliższy początek okrążenia najdłuższego grającego loopa. Wspólny dla wszystkich kanałów,
+// więc przygotowane zmiany wchodzą razem także przy loopach różnej długości.
+MultiLooper::Pos MultiLooper::nextLap() const noexcept
+{
+    if (const auto* longest = longestPlaying())
     {
         const Pos length = longest->length.load();
         Pos position = (now_ - longest->start) % length;
@@ -423,10 +549,8 @@ void MultiLooper::handlePress (int index) noexcept
 
             if (! running_.load())
             {
-                free_ = settings.freeMode.load();
-                beats_ = std::clamp (settings.beatsPerBar.load(), 1, 16);
+                latchGrid();
                 running_.store (true);
-                lastBeat_ = -1000000;
 
                 if (free_)
                 {
@@ -437,10 +561,19 @@ void MultiLooper::handlePress (int index) noexcept
                 }
                 else
                 {
-                    const double beat = sampleRate_ * 60.0 / std::clamp (settings.bpm.load(), 40.0, 240.0);
-                    unit_.store ((Pos) std::llround (beat * beats_));
-                    origin_ = now_ + unit_.load(); // takt odliczania
-                    startTrack (t, origin_, latency);
+                    const Pos unit = std::max<Pos> (1, std::llround (barLength()));
+                    unit_.store (unit);
+
+                    if (hostPlaying_) // projekt już gra, więc odliczanie jest zbędne
+                    {
+                        origin_ = now_ - hostSinceBar_;
+                        startTrack (t, quantise (now_, unit / beats_ / 2), latency);
+                    }
+                    else
+                    {
+                        origin_ = now_ + unit; // takt odliczania
+                        startTrack (t, origin_, latency);
+                    }
                 }
             }
             else
@@ -476,13 +609,17 @@ void MultiLooper::handlePress (int index) noexcept
             break;
 
         case State::Stopped:
-            if (! anyAudible()) // cisza: ruszamy od początku tego loopa, zachowując relacje kanałów
+            t.held.store (false);
+            if (! anyAudible() && hostPlaying_ && ! free_) // w DAW od początku loopa, ale równo z taktem projektu
             {
-                const Pos shift = now_ - t.start;
-                origin_ += shift;
-                for (auto& other : tracks_)
-                    other.start += shift;
-                lastBeat_ = -1000000;
+                const Pos bar = quantise (now_, 0);
+                shiftAll (bar - t.start);
+                t.switchAt = bar;
+                t.state.store (State::Starting);
+            }
+            else if (! anyAudible()) // cisza: ruszamy od początku tego loopa, zachowując relacje kanałów
+            {
+                shiftAll (now_ - t.start);
                 t.state.store (State::Playing);
             }
             else
@@ -513,7 +650,7 @@ void MultiLooper::capture (Track& t) noexcept
     while (t.written < limit && t.captureStart + t.written <= now_)
     {
         const Pos source = t.captureStart + t.written;
-        t.data[(size_t) t.written] = source >= 0 ? ring_[(size_t) (source & (kRing - 1))] : 0.0f;
+        t.data[(size_t) t.written] = source >= 0 ? ring_[(size_t) (source & (kRing - 1))] : Frame();
         ++t.written;
     }
 
@@ -565,11 +702,12 @@ float MultiLooper::metronome() noexcept
          * (float) (std::sin (6.283185307179586 * frequency * seconds) * std::exp (-seconds * 90.0));
 }
 
-void MultiLooper::process (const float* input, float* output, int numSamples) noexcept
+void MultiLooper::process (const float* inL, const float* inR, float* outL, float* outR, int numSamples) noexcept
 {
     if (ring_.empty())
     {
-        std::fill_n (output, numSamples, 0.0f);
+        std::fill_n (outL, numSamples, 0.0f);
+        std::fill_n (outR, numSamples, 0.0f);
         return;
     }
 
@@ -597,13 +735,14 @@ void MultiLooper::process (const float* input, float* output, int numSamples) no
     const float ramp = 1.0f / (float) std::max (1, fade_);
     const float loopLevel = settings.loopLevel.load();
     const bool monitor = settings.monitor.load();
+    const float ceiling = settings.limitOutput.load() ? 1.0f : 1.0e6f;
 
     for (int s = 0; s < numSamples; ++s)
     {
-        const float in = input != nullptr ? input[s] : 0.0f;
+        const Frame in { inL[s], inR[s] };
         ring_[(size_t) (now_ & (kRing - 1))] = in;
 
-        float mix = 0.0f;
+        Frame mix;
 
         for (auto& t : tracks_)
         {
@@ -646,12 +785,14 @@ void MultiLooper::process (const float* input, float* output, int numSamples) no
                 Pos pos = (now_ - t.start) % length;
                 if (pos < 0)
                     pos += length;
-                mix += t.data[(size_t) pos] * t.gain;
+                mix = mix + t.data[(size_t) pos] * t.gain;
             }
         }
 
-        const float out = mix * loopLevel + metronome() + (monitor ? in : 0.0f);
-        output[s] = std::clamp (out, -1.0f, 1.0f);
+        const float click = metronome();
+        const Frame out = mix * loopLevel + Frame { click, click } + (monitor ? in : Frame());
+        outL[s] = std::clamp (out.l, -ceiling, ceiling);
+        outR[s] = std::clamp (out.r, -ceiling, ceiling);
         ++now_;
     }
 

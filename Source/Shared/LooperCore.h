@@ -1,0 +1,57 @@
+#pragma once
+
+#include "MultiLooper.h"
+#include "PadMapper.h"
+
+#include <juce_audio_utils/juce_audio_utils.h>
+
+// Wszystko poza oknem i źródłem audio: silnik, pedał, zapis i otwieranie sesji.
+// Wspólne dla samodzielnej aplikacji i pluginu.
+class LooperCore final : private juce::MidiInputCallback,
+                         private juce::Timer
+{
+public:
+    LooperCore();
+    ~LooperCore() override;
+
+    MultiLooper looper;
+
+    std::atomic<double> latencyMs { 0.0 };     // ręczna korekta
+    std::atomic<int> reportedLatency { 0 };    // z urządzenia lub szacunek, w próbkach
+    std::atomic<bool> stereoInput { false };   // tylko aplikacja
+    void updateLatency();
+
+    // Pedał odbieramy prosto z CoreMIDI, także w pluginie.
+    void enableMidi() { midiEnabled_ = true; }
+    juce::StringArray midiNames() const;
+    juce::String lastMidi() const;
+    PadMapper::Pad getPad (int index) const;
+    int learningPad() const;
+    void toggleLearn (int index);
+    void setSendsRelease (int index, bool);
+
+    // Uruchamia funkcję, gdy process() na pewno nie działa. Ustawia właściciel.
+    std::function<void (const std::function<void()>&)> withAudioStopped = [] (const auto& f) { f(); };
+
+    static juce::File sessionsFolder();
+    bool saveLoops (const juce::File& parent);
+    bool openLoops (const juce::File& folder);
+    bool isSaved() const { return looper.contentSignature() == savedSignature_; }
+    juce::String message; // wynik ostatniego zapisu lub otwarcia
+
+    // Ustawienia sprzętu: wspólne dla wszystkich projektów na danym komputerze.
+    void loadHardware (juce::PropertiesFile&);
+    void saveHardware (juce::PropertiesFile&) const;
+    static juce::PropertiesFile::Options propertiesOptions (const juce::String& name);
+
+private:
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
+    void timerCallback() override;
+
+    PadMapper mapper_;
+    juce::CriticalSection lock_;
+    juce::String lastMidi_ { "-" };
+    std::vector<std::unique_ptr<juce::MidiInput>> inputs_;
+    std::atomic<bool> midiEnabled_ { false };
+    MultiLooper::Signature savedSignature_ {};
+};

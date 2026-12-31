@@ -268,7 +268,7 @@ int main()
         r.runTo (lap + 6000);
         bool same = e[0].audio.size() == 2000 && e[1].audio.size() == 6000;
         for (size_t i = 0; same && i < 6000; ++i)
-            same = std::fabs (r.out[(size_t) lap + i] - e[0].audio[i % 2000] - e[1].audio[i]) < 1.0e-5f;
+            same = std::fabs (r.out[(size_t) lap + i] - e[0].audio[i % 2000].l - e[1].audio[i].l) < 1.0e-5f;
         expect (same, "exported files line up exactly like the live mix");
         r.looper.changeSampleRate (480.0);
         const auto low = r.looper.exportTracks();
@@ -287,8 +287,8 @@ int main()
         r.press (1);
         r.runTo (17000, steps);
         const auto e = r.looper.exportTracks();
-        expect (e[0].units == 2 && std::fabs (e[0].audio[1000] - 0.02f) < 1.0e-6f
-                    && std::fabs (e[1].audio[1000] - 0.04f) < 1.0e-6f, "shifted loops are rotated to a common start");
+        expect (e[0].units == 2 && std::fabs (e[0].audio[1000].l - 0.02f) < 1.0e-6f
+                    && std::fabs (e[1].audio[1000].l - 0.04f) < 1.0e-6f, "shifted loops are rotated to a common start");
     }
     {
         // Zapis i otwarcie, także na urządzeniu o innej częstotliwości.
@@ -312,7 +312,7 @@ int main()
         q.runTo (9000);
         bool same = true;
         for (size_t i = 0; i < 6000; ++i)
-            same = same && (i < 10 || std::fabs (q.out[3000 + i] - saved[1].audio[i]) < 1.0e-6f);
+            same = same && (i < 10 || std::fabs (q.out[3000 + i] - saved[1].audio[i].l) < 1.0e-6f);
         expect (same && q.state (0) == S::Stopped && q.state (1) == S::Playing && q.state (3) == S::Empty, "opened session replaces tracks and plays");
         const auto again = q.looper.exportTracks();
         expect (again[0].audio == saved[0].audio && again[1].audio == saved[1].audio, "save after open is lossless");
@@ -329,6 +329,91 @@ int main()
         Rig f (true);
         f.looper.importTracks (saved);
         expect (f.looper.getLength (1) == 6000 && std::fabs (f.looper.getUnits (1) - 3.0) < 1.0e-9, "free session takes the unit from the file");
+    }
+    {
+        MultiLooper l;
+        l.settings.bpm = 120.0;
+        l.settings.clickLevel = 0.0f;
+        l.prepare (1000.0, 20.0);
+        l.press (0);
+        float a = 0, b = 0;
+        const float left = 0.2f, right = -0.4f;
+        for (int t = 0; t < 7000; ++t)
+        {
+            if (t == 3900)
+                l.press (0);
+            l.process (&left, &right, &a, &b, 1);
+        }
+        expect (std::fabs (a - 0.2f) < 1.0e-6f && std::fabs (b + 0.4f) < 1.0e-6f, "stereo channels stay separate");
+    }
+    {
+        // DAW: 120 BPM, takt = 2000 próbek, bloki po 100.
+        Rig r;
+        long song = 700; // projekt jest już 700 próbek w takcie
+        bool playing = true;
+        const Signal saw = [] (long t) { return (float) (t % 2000) / 4000.0f; };
+        const auto daw = [&] (long samples)
+        {
+            for (long done = 0; done < samples; done += 100)
+            {
+                r.looper.setHost (playing, (double) (song % 2000));
+                r.runTo (r.t + 100, saw);
+                song += playing ? 100 : 0;
+            }
+        };
+        daw (300);
+        r.press (0);
+        daw (900);
+        expect (r.state (0) == S::Armed, "daw: recording waits for the project's bar, no count-in");
+        daw (200);
+        expect (r.state (0) == S::Recording, "daw: recording starts on the project's bar");
+        daw (1700);
+        r.press (0);
+        daw (300);
+        expect (r.state (0) == S::Playing && r.looper.getLength (0) == 2000, "daw: loop is one project bar");
+
+        song = 12345 * 100; // skok w projekcie w inne miejsce taktu
+        daw (1500);
+        const auto inBar = [&] { return (float) (song % 2000) / 2000.0f; };
+        expect (std::fabs (r.looper.getProgress (0) - inBar()) < 0.001f, "daw: loop realigns after a jump");
+
+        playing = false;
+        daw (500);
+        expect (r.state (0) == S::Stopped && r.looper.isHeld (0) && r.out.back() == 0.0f, "daw: stop silences the loops");
+        playing = true;
+        song = 8300;
+        daw (500);
+        expect (r.state (0) == S::Playing && std::fabs (r.looper.getProgress (0) - inBar()) < 0.001f, "daw: play resumes in phase");
+
+        r.press (0);
+        daw (2000);
+        expect (r.state (0) == S::Stopped, "daw: pad stops the loop");
+        playing = false;
+        daw (500);
+        playing = true;
+        song = 0;
+        daw (500);
+        expect (r.state (0) == S::Stopped, "daw: a loop stopped by the pad stays stopped");
+        r.press (0);
+        daw (1400);
+        expect (r.state (0) == S::Starting, "daw: restart waits for the bar");
+        daw (300);
+        expect (r.state (0) == S::Playing && std::fabs (r.looper.getProgress (0) - inBar()) < 0.001f, "daw: restart lands on the bar");
+
+        r.looper.settings.bpm = 90.0; // inne tempo projektu: nie szarpiemy loopem
+        const float before = r.looper.getProgress (0);
+        daw (2000);
+        expect (std::fabs (r.looper.getProgress (0) - before) < 0.001f, "daw: tempo change does not disturb loops");
+
+        Rig p;
+        auto saved = r.looper.exportTracks();
+        p.looper.importTracks (saved, false);
+        p.looper.setHost (false, 0.0);
+        p.runTo (100);
+        expect (p.state (0) == S::Stopped && p.looper.isHeld (0), "daw: opened project stays silent");
+        p.looper.setHost (true, 0.0);
+        p.runTo (200);
+        expect (p.state (0) == S::Playing, "daw: opened project plays with the transport");
     }
     {
         Rig r (false, 5.0);
