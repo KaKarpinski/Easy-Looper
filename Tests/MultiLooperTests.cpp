@@ -248,6 +248,49 @@ int main()
         expect (! r.looper.isRunning(), "clear all still works");
     }
     {
+        // A = 1 takt, B = 3 takty zaczęte takt dalej. Eksport ma odpowiadać temu, co słychać od początku B.
+        Rig r;
+        const Signal noise = [] (long t) { return (float) ((t * 7919) % 1000) / 4000.0f; };
+        r.press (0);
+        r.runTo (3900, noise);
+        expect (! r.looper.hasFinishedLoop() && r.looper.exportTracks()[0].audio.empty(), "unfinished take is not exported");
+        r.press (0);
+        r.runTo (5900, noise);
+        r.press (1);
+        r.runTo (11900, noise);
+        r.press (1);
+        r.runTo (13900, noise);
+        r.press (2); // C jeszcze się nagrywa
+        r.runTo (18000);
+        const auto e = r.looper.exportTracks();
+        expect (e[0].units == 1 && e[1].units == 3 && e[2].audio.empty() && e[3].audio.empty(), "only finished loops are exported");
+        const long lap = r.t; // 18000 = początek okrążenia B
+        r.runTo (lap + 6000);
+        bool same = e[0].audio.size() == 2000 && e[1].audio.size() == 6000;
+        for (size_t i = 0; same && i < 6000; ++i)
+            same = std::fabs (r.out[(size_t) lap + i] - e[0].audio[i % 2000] - e[1].audio[i]) < 1.0e-5f;
+        expect (same, "exported files line up exactly like the live mix");
+        r.looper.changeSampleRate (480.0);
+        const auto low = r.looper.exportTracks();
+        expect (low[1].sampleRate == 1000.0 && low[1].audio == e[1].audio, "export keeps the original quality after a device change");
+    }
+    {
+        // A = 2 takty, B = 4 takty zaczęte w połowie A: A musi zostać obrócone.
+        Rig r;
+        const Signal steps = [] (long t) { return (float) (t / 2000) / 100.0f; };
+        r.press (0);
+        r.runTo (5900, steps);
+        r.press (0);
+        r.runTo (7900, steps);
+        r.press (1);
+        r.runTo (15900, steps);
+        r.press (1);
+        r.runTo (17000, steps);
+        const auto e = r.looper.exportTracks();
+        expect (e[0].units == 2 && std::fabs (e[0].audio[1000] - 0.02f) < 1.0e-6f
+                    && std::fabs (e[1].audio[1000] - 0.04f) < 1.0e-6f, "shifted loops are rotated to a common start");
+    }
+    {
         Rig r (false, 5.0);
         r.press (0);
         r.runTo (7000);

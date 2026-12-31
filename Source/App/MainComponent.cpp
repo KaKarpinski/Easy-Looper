@@ -136,7 +136,14 @@ MainComponent::MainComponent (bool openDevices)
     monitor_.onClick = [this] { looper_.settings.monitor = monitor_.getToggleState(); };
     clearAll_.onClick = [this] { looper_.clearAll(); };
     audio_.onClick = [this] { showAudioSettings(); };
-    for (auto* c : std::initializer_list<juce::Component*> { &click_, &monitor_, &clearAll_, &audio_, &audioLabel_, &midiLabel_ })
+    save_.onClick = [this] { saveLoops (sessionsFolder()); };
+    showSaved_.onClick = []
+    {
+        sessionsFolder().createDirectory();
+        sessionsFolder().startAsProcess();
+    };
+    for (auto* c : std::initializer_list<juce::Component*> { &click_, &monitor_, &clearAll_, &audio_, &audioLabel_, &midiLabel_,
+                                                                  &save_, &showSaved_, &saveLabel_ })
         addAndMakeVisible (c);
 
     loadSettings();
@@ -322,6 +329,7 @@ void MainComponent::timerCallback()
     mode_.setEnabled (! running);
     beats_.setEnabled (! running && ! freeMode);
     bpm_.setEnabled (! running && ! freeMode);
+    save_.setEnabled (looper_.hasFinishedLoop());
 
     juce::String midi;
     {
@@ -358,6 +366,84 @@ void MainComponent::timerCallback()
         pad->repaint();
     repaint (beatArea_);
     repaint (meterArea_);
+}
+
+juce::File MainComponent::sessionsFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Easy Looper");
+}
+
+void MainComponent::saveLoops (const juce::File& parent)
+{
+    const auto tracks = looper_.exportTracks();
+    const bool freeMode = mode_.getSelectedId() == 2; // zablokowane, dopóki istnieją loopy
+
+    auto name = juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H.%M.%S");
+    if (! freeMode)
+        name << " " << juce::roundToInt (bpm_.getValue()) << " BPM";
+    const auto folder = parent.getNonexistentChildFile (name, "", true);
+
+    juce::StringArray saved;
+    juce::Array<juce::var> list;
+    bool ok = true;
+
+    for (int i = 0; i < MultiLooper::kNumTracks && ok; ++i)
+    {
+        const auto& track = tracks[(size_t) i];
+        if (track.audio.empty())
+            continue;
+
+        ok = folder.createDirectory().wasOk();
+        const auto letter = juce::String::charToString ((juce::juce_wchar) ('A' + i));
+        const auto file = folder.getChildFile (letter + ".wav");
+        auto fileStream = std::make_unique<juce::FileOutputStream> (file);
+
+        if (ok && (ok = fileStream->openedOk()))
+        {
+            // 32-bit float: głośne nagrania nie są obcinane.
+            auto* raw = fileStream.get(); // własność przejmuje writer
+            std::unique_ptr<juce::OutputStream> stream = std::move (fileStream);
+            const auto options = juce::AudioFormatWriterOptions()
+                                     .withSampleRate (track.sampleRate)
+                                     .withNumChannels (1)
+                                     .withBitsPerSample (32)
+                                     .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint);
+            const auto writer = juce::WavAudioFormat().createWriterFor (stream, options);
+            if ((ok = writer != nullptr))
+            {
+                const float* channels[] { track.audio.data() };
+                ok = writer->writeFromFloatArrays (channels, 1, (int) track.audio.size()) && writer->flush()
+                  && raw->getStatus().wasOk();
+            }
+        }
+
+        auto* info = new juce::DynamicObject;
+        info->setProperty ("track", letter);
+        info->setProperty ("file", file.getFileName());
+        info->setProperty ("units", track.units);
+        info->setProperty ("playing", track.playing);
+        list.add (info);
+        saved.add (letter);
+    }
+
+    if (saved.isEmpty())
+    {
+        saveLabel_.setText (pl ("Nie ma jeszcze gotowych loopów."), juce::dontSendNotification);
+        return;
+    }
+
+    auto* session = new juce::DynamicObject;
+    const juce::var root (session);
+    session->setProperty ("version", 1);
+    session->setProperty ("mode", freeMode ? "free" : "metronome");
+    session->setProperty ("bpm", bpm_.getValue());
+    session->setProperty ("beatsPerBar", beats_.getSelectedId());
+    session->setProperty ("tracks", list);
+    ok = ok && folder.getChildFile ("session.json").replaceWithText (juce::JSON::toString (root));
+
+    saveLabel_.setText (ok ? "Zapisano " + saved.joinIntoString (", ") + ":\n" + folder.getFileName()
+                           : pl ("Nie udało się zapisać. Sprawdź miejsce na dysku i folder Muzyka."),
+                        juce::dontSendNotification);
 }
 
 bool MainComponent::keyPressed (const juce::KeyPress& key)
@@ -456,4 +542,9 @@ void MainComponent::resized()
     row = area.removeFromTop (32);
     clearAll_.setBounds (row.removeFromLeft (row.getWidth() / 2 - 5));
     audio_.setBounds (row.withTrimmedLeft (10));
+    area.removeFromTop (8);
+    row = area.removeFromTop (32);
+    save_.setBounds (row.removeFromLeft (row.getWidth() / 2 - 5));
+    showSaved_.setBounds (row.withTrimmedLeft (10));
+    saveLabel_.setBounds (left.withTrimmedTop (10).removeFromTop (44));
 }

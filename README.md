@@ -17,11 +17,12 @@ open "build/EasyLooperApp_artefacts/Release/Easy Looper.app"
 
 - Klik na pusty kanał: nagrywanie. Drugi klik: granie. Kolejne: stop/start. Szybki dwuklik: wyczyszczenie.
 - Stop i start wchodzą od następnego okrążenia najdłuższego grającego loopa, więc można przygotować kilka kanałów naraz. Ponowny klik przed końcem okrążenia odwołuje zmianę. Gdy nic nie gra, start jest natychmiastowy.
+- **Zapisz loopy** tworzy w `Muzyka/Easy Looper` folder z datą, a w nim po jednym pliku WAV na kanał i `session.json`. Pliki ułożone od zera i zapętlone brzmią tak jak w looperze.
 - Klawisz **M** włącza i wyłącza metronom (okno aplikacji musi być aktywne).
 - **Do metronomu**: pierwszy klik daje takt odliczania; start i koniec nagrania są wyrównane do taktu.
 - **Free**: pierwszy loop wyznacza długość, następne są jej wielokrotnością.
 - Tempo, metrum i tryb można zmienić, gdy wszystkie kanały są puste.
-- Loop ma maksymalnie 60 s. Loopy nie są zapisywane na dysk (znikają po zamknięciu aplikacji); ustawienia tak. Zmiana urządzenia audio zachowuje gotowe loopy.
+- Loop ma maksymalnie 60 s. Niezapisane loopy znikają po zamknięciu aplikacji; ustawienia zostają. Zmiana urządzenia audio zachowuje gotowe loopy.
 - Pedał: domyślnie CC 1 o wartościach 1–4 oraz CC 20–23 (tryb "Manufacturer Control"). Przycisk "MIDI: …" pod kanałem uczy innego komunikatu.
 - "Pomiń puszczenie": dla pedału, który wysyła ten sam komunikat przy naciśnięciu i puszczeniu.
 

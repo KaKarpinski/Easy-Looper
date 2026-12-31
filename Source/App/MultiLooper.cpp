@@ -139,6 +139,7 @@ void MultiLooper::changeSampleRate (double newRate)
         t.switchAt = origin_ + units (t.switchAt - oldOrigin) * newUnit;
         t.written = newLength;
         t.blended = true;
+        t.ready.store (true);
     }
 
     if (oldUnit > 0)
@@ -165,9 +166,68 @@ double MultiLooper::getUnits (int track) const noexcept
     return unit > 0 ? (double) getLength (track) / (double) unit : 0.0;
 }
 
+bool MultiLooper::hasFinishedLoop() const noexcept
+{
+    return std::any_of (tracks_.begin(), tracks_.end(), [] (const Track& t) { return t.ready.load(); });
+}
+
+std::array<MultiLooper::ExportedTrack, MultiLooper::kNumTracks> MultiLooper::exportTracks() const
+{
+    std::array<ExportedTrack, kNumTracks> result;
+    std::array<int, kNumTracks> starts {};
+    const auto unit = unit_.load();
+
+    if (unit <= 0)
+        return result;
+
+    for (size_t i = 0; i < tracks_.size(); ++i)
+    {
+        const auto& t = tracks_[i];
+        const auto generation = t.generation.load();
+
+        if (! t.ready.load())
+            continue;
+
+        ExportedTrack e;
+        const int length = t.length.load();
+        const auto state = t.state.load();
+        const bool useSource = t.sourceRate > 0.0;
+        const auto& from = useSource ? t.source : t.data;
+        e.sampleRate = useSource ? t.sourceRate : sampleRate_;
+        e.units = (int) std::llround ((double) length / (double) unit);
+        e.playing = state == State::Playing || state == State::Stopping;
+        e.audio.assign (from.begin(), useSource ? from.end() : from.begin() + length);
+        starts[i] = t.startUnits.load();
+
+        // Kanał wyczyszczony w trakcie kopiowania: kopia może być niespójna.
+        if (t.ready.load() && t.generation.load() == generation)
+            result[i] = std::move (e);
+    }
+
+    int longest = -1;
+    for (int i = 0; i < kNumTracks; ++i)
+        if (result[(size_t) i].units > (longest < 0 ? 0 : result[(size_t) longest].units))
+            longest = i;
+
+    for (size_t i = 0; i < result.size(); ++i)
+    {
+        auto& e = result[i];
+        if (e.units == 0)
+            continue;
+
+        const int shift = (((starts[(size_t) longest] - starts[i]) % e.units) + e.units) % e.units;
+        const auto samples = std::llround ((double) e.audio.size() * shift / e.units);
+        std::rotate (e.audio.begin(), e.audio.begin() + samples, e.audio.end());
+    }
+
+    return result;
+}
+
 void MultiLooper::clearTrack (Track& t) noexcept
 {
     t.state.store (State::Empty);
+    t.ready.store (false);
+    t.generation.fetch_add (1);
     t.progress.store (0.0f);
     t.length.store (0);
     t.end = -1;
@@ -244,6 +304,8 @@ MultiLooper::Pos MultiLooper::nextLap() const noexcept
 
 void MultiLooper::startTrack (Track& t, Pos start, Pos captureOffset) noexcept
 {
+    t.ready.store (false);
+    t.generation.fetch_add (1);
     t.start = start;
     t.captureStart = start + captureOffset;
     t.end = -1;
@@ -272,6 +334,7 @@ void MultiLooper::finishTrack (Track& t) noexcept
     }
 
     t.length.store ((int) (t.end - t.start));
+    t.startUnits.store ((int) ((t.start - origin_) / unit_.load()));
     t.state.store (State::Closing);
 }
 
@@ -400,6 +463,7 @@ void MultiLooper::capture (Track& t) noexcept
             t.data[(size_t) i] = t.data[(size_t) i] * in + t.data[(size_t) (length + i)] * (1.0f - in);
         }
         t.blended = true;
+        t.ready.store (true);
     }
 }
 

@@ -43,6 +43,19 @@ public:
     void clear (int track) noexcept;
     void clearAll() noexcept { clearAll_.store (true); }
 
+    struct ExportedTrack
+    {
+        std::vector<float> audio; // puste = kanał bez gotowego loopa
+        double sampleRate = 0.0;
+        int units = 0;            // długość w taktach (Free: w długościach pierwszego loopa)
+        bool playing = false;
+    };
+
+    // Kopie gotowych loopów w najlepszej dostępnej jakości, obrócone do początku najdłuższego z nich:
+    // ułożone razem od zera i zapętlone brzmią tak jak w looperze. Wołać z wątku GUI.
+    std::array<ExportedTrack, kNumTracks> exportTracks() const;
+    bool hasFinishedLoop() const noexcept;
+
     State getState (int track) const noexcept { return tracks_[(size_t) track].state.load(); }
     float getProgress (int track) const noexcept { return tracks_[(size_t) track].progress.load(); }
     int getLength (int track) const noexcept { return tracks_[(size_t) track].length.load(); }
@@ -65,6 +78,10 @@ private:
         std::atomic<int> length { 0 };
         std::atomic<int> presses { 0 };
         std::atomic<bool> clearRequest { false };
+
+        std::atomic<bool> ready { false };     // nagranie kompletne, data już się nie zmienia
+        std::atomic<unsigned> generation { 0 };
+        std::atomic<int> startUnits { 0 };     // start względem początku siatki
 
         Pos start = 0;        // faza odtwarzania
         Pos captureStart = 0; // skąd z wejścia pochodzi próbka 0
