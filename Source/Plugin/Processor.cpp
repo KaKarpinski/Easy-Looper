@@ -181,9 +181,13 @@ void LooperProcessor::readTransport()
     core.looper.setHost (hostPlaying_, sinceBar);
 }
 
-void LooperProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void LooperProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+
+    for (const auto metadata : midi)
+        core.hostMidi (metadata.getMessage());
+    midi.clear();
 
     const int channels = buffer.getNumChannels(), samples = buffer.getNumSamples();
     if (channels == 0 || samples == 0)

@@ -19,7 +19,7 @@ public:
     bool hasEditor() const override { return true; }
 
     const juce::String getName() const override { return "Easy Looper"; }
-    bool acceptsMidi() const override { return false; }
+    bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     // Loopy grają także przy ciszy na wejściu, więc host nie może uśpić pluginu.
     double getTailLengthSeconds() const override { return std::numeric_limits<double>::infinity(); }

@@ -67,6 +67,8 @@ git log --oneline -1
 - Tempo i metrum pochodzą z projektu. Gdy projekt gra, nagrywanie rusza od taktu projektu; gdy stoi, looper daje własny takt odliczania.
 - Stop w DAW zatrzymuje loopy, a play wznawia je od początku okrążenia. Zatrzymane pedałem pozostają zatrzymane.
 - Loopy zapisują się w projekcie. Po zmianie tempa projektu zachowują tempo, w którym je nagrano.
-- Pedał łączy się bezpośrednio z pluginem. W ustawieniach MIDI FL Studio wyłącz go, żeby nie sterował też czymś innym. Nie używaj jednocześnie aplikacji i pluginu ani dwóch kopii pluginu: zareagują wszystkie.
+- Jeśli na dole okna pluginu widać `MIDI: FootCtrl…`, pedał działa bezpośrednio i w FL nic nie ustawiasz (możesz go tam wyłączyć, żeby nie sterował czymś innym).
+- Jeśli widać `MIDI: z portu DAW`, przekaż pedał przez FL: w **Options → MIDI settings** włącz `FootCtrl` (Enable) i nadaj mu wolny **Port**, np. 10. Potem w oknie pluginu kliknij zębatkę i w sekcji MIDI ustaw **Input port** na ten sam numer. Po naciśnięciu pedału powinien się zmienić „ostatni komunikat”.
+- Nie używaj jednocześnie aplikacji i pluginu ani dwóch kopii pluginu: zareagują wszystkie.
 - Jeśli kolejne warstwy są spóźnione, zwiększ **Korektę latencji**. DAW nie podaje pluginom pełnego opóźnienia karty.
 - Jeśli loopy milkną przy ciszy na wejściu, wyłącz dla pluginu „Smart disable”.

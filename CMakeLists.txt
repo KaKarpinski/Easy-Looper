@@ -47,7 +47,7 @@ juce_add_plugin (EasyLooper
     COMPANY_NAME "Kamil Karpinski"
     BUNDLE_ID "com.kamikarpinski.easylooper"
     IS_SYNTH FALSE
-    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE

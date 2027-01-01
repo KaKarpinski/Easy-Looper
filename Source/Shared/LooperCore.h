@@ -23,6 +23,10 @@ public:
 
     // Pedał odbieramy prosto z CoreMIDI, także w pluginie.
     void enableMidi() { midiEnabled_ = true; }
+
+    // Droga zapasowa: MIDI z portu DAW. Pomijane, odkąd cokolwiek przyszło bezpośrednio,
+    // bo ten sam klik odebrany dwa razy skasowałby kanał.
+    void hostMidi (const juce::MidiMessage&);
     juce::StringArray midiNames() const;
     juce::String lastMidi() const;
     PadMapper::Pad getPad (int index) const;
@@ -50,12 +54,13 @@ public:
 private:
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
     void timerCallback() override;
+    void handleMidi (const juce::MidiMessage&);
 
     PadMapper mapper_;
     juce::CriticalSection lock_;
     juce::String lastMidi_ { "-" };
     std::vector<std::unique_ptr<juce::MidiInput>> inputs_;
-    std::atomic<bool> midiEnabled_ { false };
+    std::atomic<bool> midiEnabled_ { false }, directMidi_ { false };
     using Levels = std::array<float, MultiLooper::kNumTracks>;
     Levels trackLevels() const;
     MultiLooper::Signature savedSignature_ {};

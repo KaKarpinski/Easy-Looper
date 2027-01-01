@@ -252,7 +252,7 @@ void LooperPanel::refresh()
     }
 
     const auto names = core_.midiNames();
-    midiLabel_.setText ("MIDI: " + (names.isEmpty() ? pl ("brak urządzeń") : names.joinIntoString (", "))
+    midiLabel_.setText ("MIDI: " + (names.isEmpty() ? (options_.hosted ? pl ("z portu DAW") : pl ("brak urządzeń")) : names.joinIntoString (", "))
                             + "   |   ostatni komunikat: " + core_.lastMidi(), quiet);
     audioLabel_.setText (options_.audioStatus ? options_.audioStatus() : juce::String(), quiet);
     messageLabel_.setText (core_.message, quiet);

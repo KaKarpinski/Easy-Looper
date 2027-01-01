@@ -65,6 +65,18 @@ void LooperCore::setSendsRelease (int index, bool shouldSkip)
 
 void LooperCore::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& midi)
 {
+    directMidi_ = true;
+    handleMidi (midi);
+}
+
+void LooperCore::hostMidi (const juce::MidiMessage& midi)
+{
+    if (! directMidi_)
+        handleMidi (midi);
+}
+
+void LooperCore::handleMidi (const juce::MidiMessage& midi)
+{
     const int size = midi.getRawDataSize();
     if (size < 2 || size > 3)
         return;
