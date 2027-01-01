@@ -50,17 +50,15 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target EasyLooper_AU EasyLooper_VST3 -j 6
 ./scripts/install-macos.sh
 
-# ponowny podpis i odświeżenie systemowej listy pluginów AU
 codesign --force --deep --sign - ~/Library/Audio/Plug-Ins/Components/Easy\ Looper.component
 codesign --force --deep --sign - ~/Library/Audio/Plug-Ins/VST3/Easy\ Looper.vst3
-killall -9 AudioComponentRegistrar   # "No matching processes" jest w porządku
+killall -9 AudioComponentRegistrar
 
-# zainstalowana wersja: numer | commit | data budowania
 strings -a ~/Library/Audio/Plug-Ins/Components/Easy\ Looper.component/Contents/MacOS/Easy\ Looper | grep '^v0\.'
 git log --oneline -1
 ```
 
-Commit w obu ostatnich wierszach powinien być ten sam. Jeśli `strings` nic nie wypisze, zainstalowana jest stara wersja.
+`codesign` podpisuje pluginy od nowa, a `killall` odświeża systemową listę pluginów AU (komunikat "No matching processes" jest w porządku). Dwie ostatnie komendy pokazują wersję zainstalowaną i wersję w repo: commit w obu powinien być ten sam. Jeśli `strings` nic nie wypisze, zainstalowana jest stara wersja.
 
 1. **Options → Manage plugins**: włącz ponowne sprawdzanie pluginów z błędami i kliknij **Find installed plugins**. Easy Looper jest wśród efektów jako AU i VST3; wystarczy, że jeden z nich ma status OK. Jeśli plugin był już w mikserze, usuń go i dodaj ponownie.
 2. Na ścieżce miksera z instrumentem wstaw najpierw efekty, a **Easy Looper jako ostatni**.
