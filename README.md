@@ -42,13 +42,27 @@ Pedał po Bluetooth: Konfiguracja MIDI audio → Okno → Pokaż studio MIDI →
 
 ## Plugin w FL Studio
 
+Zamknij FL Studio (Cmd+Q) i w folderze repo uruchom, także po każdej aktualizacji:
+
 ```bash
+git pull
 cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target EasyLooper_VST3 -j 6
+cmake --build build --target EasyLooper_AU EasyLooper_VST3 -j 6
 ./scripts/install-macos.sh
+
+# ponowny podpis i odświeżenie systemowej listy pluginów AU
+codesign --force --deep --sign - ~/Library/Audio/Plug-Ins/Components/Easy\ Looper.component
+codesign --force --deep --sign - ~/Library/Audio/Plug-Ins/VST3/Easy\ Looper.vst3
+killall -9 AudioComponentRegistrar   # "No matching processes" jest w porządku
+
+# zainstalowana wersja: numer | commit | data budowania
+strings -a ~/Library/Audio/Plug-Ins/Components/Easy\ Looper.component/Contents/MacOS/Easy\ Looper | grep '^v0\.'
+git log --oneline -1
 ```
 
-1. **Options → Manage plugins → Find installed plugins**, potem znajdź Easy Looper (VST3).
+Commit w obu ostatnich wierszach powinien być ten sam. Jeśli `strings` nic nie wypisze, zainstalowana jest stara wersja.
+
+1. **Options → Manage plugins**: włącz ponowne sprawdzanie pluginów z błędami i kliknij **Find installed plugins**. Easy Looper jest wśród efektów jako AU i VST3; wystarczy, że jeden z nich ma status OK. Jeśli plugin był już w mikserze, usuń go i dodaj ponownie.
 2. Na ścieżce miksera z instrumentem wstaw najpierw efekty, a **Easy Looper jako ostatni**.
 3. Ustaw brzmienie, kliknij A i nagraj. Zmień brzmienie, kliknij B i tak dalej. Nagrane loopy zachowują swoje brzmienie.
 
