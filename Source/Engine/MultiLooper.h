@@ -114,7 +114,7 @@ public:
     bool isRecording() const noexcept; // także czekanie na takt i domykanie
     bool isRunning() const noexcept { return running_.load(); }
     bool isHeld (int track) const noexcept { return tracks_[(size_t) track].held.load(); } // czeka na start DAW lub toggleAll()
-    int getBeat() const noexcept { return beat_.load(); } // 0 = stoi, inaczej 1..n
+    int getBeat() const noexcept { return paused_.load() ? 0 : beat_.load(); } // 0 = stoi lub pauza, inaczej 1..n
     double getSampleRate() const noexcept { return sampleRate_; }
 
 private:
@@ -192,6 +192,7 @@ private:
     std::atomic<bool> clearAll_ { false };
     std::atomic<int> toggles_ { 0 };
     std::atomic<int> beat_ { 0 };
+    std::atomic<bool> paused_ { false }; // wszystko zatrzymane naraz: spacją albo przez DAW
     std::atomic<bool> duck_ { false };
     float duckGain_ = 1.0f;
 

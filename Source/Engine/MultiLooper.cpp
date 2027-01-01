@@ -333,6 +333,7 @@ void MultiLooper::importTracks (const std::array<ExportedTrack, kNumTracks>& imp
         t.state.store (e.playing && startNow ? State::Playing : State::Stopped);
     }
 
+    paused_.store (! startNow);
     running_.store (true);
 }
 
@@ -362,6 +363,7 @@ void MultiLooper::stopIfAllEmpty() noexcept
     running_.store (false);
     unit_.store (0);
     beat_.store (0);
+    paused_.store (false);
 }
 
 bool MultiLooper::anyAudible() const noexcept
@@ -436,6 +438,7 @@ void MultiLooper::shiftAll (Pos distance) noexcept
 
 void MultiLooper::hostStopped() noexcept
 {
+    paused_.store (true);
     for (auto& t : tracks_)
     {
         const auto s = t.state.load();
@@ -453,6 +456,7 @@ void MultiLooper::hostStopped() noexcept
 
 void MultiLooper::hostStarted() noexcept
 {
+    paused_.store (false);
     for (auto& t : tracks_)
         if (t.held.exchange (false))
         {
@@ -802,6 +806,9 @@ void MultiLooper::process (const float* inL, const float* inR, float* outL, floa
 
     for (int n = toggles_.exchange (0); n > 0; --n)
         handleToggleAll();
+
+    if (paused_.load() && anyAudible()) // kanał ruszył z pedału
+        paused_.store (false);
 
     std::array<float, kNumTracks> levels;
     for (size_t i = 0; i < levels.size(); ++i)

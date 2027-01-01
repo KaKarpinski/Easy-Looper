@@ -585,10 +585,12 @@ int main()
         r.runTo (10720, one);
         expect (r.state (0) == S::Stopped && r.state (1) == S::Stopped && r.out.back() == 0.0f, "space: stops everything at once");
         r.runTo (11234, one);
+        expect (r.looper.getBeat() == 0, "space: beat indicator stops");
         r.looper.toggleAll();
         r.runTo (11235, one);
         expect (r.state (0) == S::Playing && r.state (1) == S::Playing && r.looper.getProgress (0) < 0.001f && r.looper.getProgress (1) < 0.001f,
                 "space: starts everything from the beginning");
+        expect (r.looper.getBeat() == 1, "space: beat indicator restarts on the first beat");
 
         r.runTo (12000, one);
         r.press (1);
@@ -601,6 +603,7 @@ int main()
         expect (r.state (0) == S::Playing && r.state (1) == S::Stopped, "space: a loop stopped by the pad stays stopped");
         r.press (0);
         r.runTo (17500, one);
+        expect (r.state (0) == S::Stopped && r.looper.getBeat() > 0, "pad: beat indicator keeps running when all were stopped one by one");
         r.looper.toggleAll();
         r.runTo (17600, one);
         expect (r.state (0) == S::Playing && r.state (1) == S::Playing, "space: starts all when all were stopped one by one");
@@ -619,6 +622,23 @@ int main()
             jump = std::max (jump, std::fabs (r.out[t] - r.out[t - 1]));
         expect (jump <= 0.0501f, "level: change is a ramp"); // przy 1000 Hz rampa 5 ms to 5 próbek
         expect (std::fabs (r.looper.exportTracks()[0].audio[500].l - 0.25f) < 1.0e-4f, "level: recording itself is unchanged");
+    }
+    {
+        // Pauza spacją, potem pedał: wskaźnik rusza razem z kanałem i nowym nagraniem.
+        for (int pad : { 0, 1 })
+        {
+            Rig r;
+            r.press (0);
+            r.runTo (3900);
+            r.press (0);
+            r.runTo (4300);
+            r.looper.toggleAll();
+            r.runTo (5000);
+            expect (r.looper.getBeat() == 0, "space: indicator is off before the pad");
+            r.press (pad);
+            r.runTo (5001);
+            expect (r.looper.getBeat() > 0, pad == 0 ? "pad: indicator resumes with the loop" : "pad: indicator resumes with a new recording");
+        }
     }
     {
         // Zapis z prawdziwego pedału: A w parach, B–D pojedynczo.
